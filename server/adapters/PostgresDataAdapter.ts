@@ -1,6 +1,10 @@
 import type {
   AdminAnalyticsResponse,
   AdminDashboardStats,
+  AnnouncementAudiencePreview,
+  AnnouncementAudienceType,
+  AnnouncementItem,
+  AnnouncementPriority,
   AttendanceRecord,
   AttendanceSummary,
   AuditLogEntry,
@@ -24,7 +28,9 @@ import type {
   FormField,
   HallOfFameEntry,
   NotificationItem,
+  NotificationPreferences,
   PaginatedResult,
+  PushSubscriptionStatus,
   Registration,
   RegistrationForm,
   SystemSettings,
@@ -33,13 +39,14 @@ import type {
   UserAccount,
 } from '../../shared/types/domain.ts';
 import {checkDatabaseHealth} from '../db/index.ts';
+import {AnnouncementsRepository} from '../db/repositories/announcements.repository.ts';
 import {ClubsRepository} from '../db/repositories/clubs.repository.ts';
 import {EventsRepository} from '../db/repositories/events.repository.ts';
 import {InvitationsRepository} from '../db/repositories/invitations.repository.ts';
 import {OperationsRepository} from '../db/repositories/operations.repository.ts';
 import {UsersRepository} from '../db/repositories/users.repository.ts';
 import {BusinessRuleError} from '../shared/errors/AppError.ts';
-import type {DataAdapter, ResolvedAuthContext} from './DataAdapter.ts';
+import type {DataAdapter, OutboxBatchResult, ResolvedAuthContext} from './DataAdapter.ts';
 
 export class PostgresDataAdapter implements DataAdapter {
   private readonly usersRepo = new UsersRepository();
@@ -47,6 +54,7 @@ export class PostgresDataAdapter implements DataAdapter {
   private readonly invitationsRepo = new InvitationsRepository();
   private readonly eventsRepo = new EventsRepository();
   private readonly opsRepo = new OperationsRepository();
+  private readonly announcementsRepo = new AnnouncementsRepository();
 
   getPersistenceMode(): 'in_memory_demo' | 'postgres' {
     return 'postgres';
@@ -134,6 +142,7 @@ export class PostgresDataAdapter implements DataAdapter {
   listClubs(filters?: {
     search?: string;
     category?: string;
+    clubType?: Club['clubType'];
     status?: ClubStatus;
     includeAllStatuses?: boolean;
     sortBy?: 'followers' | 'name' | 'events';
@@ -146,6 +155,7 @@ export class PostgresDataAdapter implements DataAdapter {
   listClubsPaginated(filters?: {
     search?: string;
     category?: string;
+    clubType?: Club['clubType'];
     status?: ClubStatus;
     includeAllStatuses?: boolean;
     sortBy?: 'followers' | 'name' | 'events';
@@ -162,11 +172,14 @@ export class PostgresDataAdapter implements DataAdapter {
   createClub(input: {
     name: string;
     slug?: string;
+    clubType?: Club['clubType'];
     category: Club['category'];
     tagline: string;
     description: string;
     meetingSchedule: string;
     contactEmail: string;
+    websiteUrl?: string;
+    linkedinUrl?: string;
     instagramUrl?: string;
     foundedYear?: number;
     status?: ClubStatus;
@@ -229,6 +242,7 @@ export class PostgresDataAdapter implements DataAdapter {
     email: string;
     role: 'president' | 'vice_president';
     title?: string;
+    personalMessage?: string;
     replaceExisting?: boolean;
     sendInvitation?: boolean;
     actorUserId: string;
@@ -241,6 +255,7 @@ export class PostgresDataAdapter implements DataAdapter {
     email: string;
     role: ClubRole;
     title?: string;
+    personalMessage?: string;
     permissions: CoreMemberPermission[];
     inviterUserId: string;
     replaceExisting?: boolean;
@@ -250,6 +265,10 @@ export class PostgresDataAdapter implements DataAdapter {
 
   listClubInvitations(clubId: string): Promise<ClubInvitation[]> {
     return this.invitationsRepo.listClubInvitations(clubId);
+  }
+
+  listInvitationsForEmail(email: string): Promise<ClubInvitation[]> {
+    return this.invitationsRepo.listInvitationsForEmail(email);
   }
 
   resendClubInvitation(
@@ -283,6 +302,28 @@ export class PostgresDataAdapter implements DataAdapter {
     isBootstrapSuperAdmin: boolean;
   }) {
     return this.invitationsRepo.acceptInvitation(input);
+  }
+
+  acceptInvitationById(input: {
+    invitationId: string;
+    userId: string;
+    email: string;
+    name?: string;
+    department?: string;
+    yearOfStudy?: string;
+    emailVerified: boolean;
+    isBootstrapSuperAdmin: boolean;
+  }) {
+    return this.invitationsRepo.acceptInvitationById(input);
+  }
+
+  declineInvitationById(input: {
+    invitationId: string;
+    userId: string;
+    email: string;
+    userName: string;
+  }): Promise<ClubInvitation> {
+    return this.invitationsRepo.declineInvitationById(input);
   }
 
   getFollowsForUser(userId: string): Promise<ClubFollow[]> {
@@ -550,7 +591,108 @@ export class PostgresDataAdapter implements DataAdapter {
     return this.opsRepo.getFinanceSummary(filters);
   }
 
-  // Notifications
+  // Announcements, 24-Hour Expiry & Outbox
+  previewAnnouncementAudience(input: {
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+  }): Promise<AnnouncementAudiencePreview> {
+    return this.announcementsRepo.previewAnnouncementAudience(input);
+  }
+
+  createAnnouncement(input: {
+    publisherId: string;
+    publisherName: string;
+    publisherRole: string;
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+    title: string;
+    bodySanitized: string;
+    priority: AnnouncementPriority;
+    isPinned: boolean;
+    publishNow: boolean;
+  }): Promise<AnnouncementItem> {
+    return this.announcementsRepo.createAnnouncement(input);
+  }
+
+  updateAnnouncement(
+    announcementId: string,
+    updates: {
+      title?: string;
+      bodySanitized?: string;
+      priority?: AnnouncementPriority;
+      isPinned?: boolean;
+      notifyStudents?: boolean;
+    },
+  ): Promise<AnnouncementItem | null> {
+    return this.announcementsRepo.updateAnnouncement(announcementId, updates);
+  }
+
+  publishAnnouncement(announcementId: string): Promise<AnnouncementItem | null> {
+    return this.announcementsRepo.publishAnnouncement(announcementId);
+  }
+
+  unpublishAnnouncement(announcementId: string): Promise<AnnouncementItem | null> {
+    return this.announcementsRepo.unpublishAnnouncement(announcementId);
+  }
+
+  archiveAnnouncement(announcementId: string): Promise<AnnouncementItem | null> {
+    return this.announcementsRepo.archiveAnnouncement(announcementId);
+  }
+
+  deleteAnnouncement(
+    announcementId: string,
+    actorUserId: string,
+    reason?: string,
+  ): Promise<AnnouncementItem | null> {
+    return this.announcementsRepo.deleteAnnouncement(announcementId, actorUserId, reason);
+  }
+
+  getAnnouncementByIdRaw(announcementId: string): Promise<AnnouncementItem | null> {
+    return this.announcementsRepo.getAnnouncementByIdRaw(announcementId);
+  }
+
+  listPublisherAnnouncements(filters?: {
+    clubId?: string;
+    eventId?: string;
+    includeDeleted?: boolean;
+  }): Promise<AnnouncementItem[]> {
+    return this.announcementsRepo.listPublisherAnnouncements(filters);
+  }
+
+  listStudentAnnouncementsFeed(
+    userId: string,
+    filters?: {
+      filter?: 'all' | 'unread' | 'all_students' | 'event_registrants';
+      eventId?: string;
+      cursor?: string;
+      limit?: number;
+    },
+  ): Promise<{items: AnnouncementItem[]; nextCursor: string | null; unreadCount: number}> {
+    return this.announcementsRepo.listStudentAnnouncementsFeed(userId, filters);
+  }
+
+  getStudentAnnouncementDetail(
+    userId: string,
+    announcementId: string,
+  ): Promise<AnnouncementItem | null> {
+    return this.announcementsRepo.getStudentAnnouncementDetail(userId, announcementId);
+  }
+
+  markAnnouncementRead(userId: string, announcementId: string): Promise<void> {
+    return this.announcementsRepo.markAnnouncementRead(userId, announcementId);
+  }
+
+  cleanupExpiredAnnouncements(batchSize?: number): Promise<number> {
+    return this.announcementsRepo.cleanupExpiredAnnouncements(batchSize);
+  }
+
+  processNextOutboxBatch(batchSize?: number): Promise<OutboxBatchResult> {
+    return this.announcementsRepo.processNextOutboxBatch(batchSize);
+  }
+
+  // Notifications, Preferences & PWA Push
   listNotificationsForUser(userId: string): Promise<NotificationItem[]> {
     return this.opsRepo.listNotificationsForUser(userId);
   }
@@ -567,6 +709,47 @@ export class PostgresDataAdapter implements DataAdapter {
     input: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>,
   ): Promise<NotificationItem> {
     return this.opsRepo.createNotification(input);
+  }
+
+  getNotificationPreferences(userId: string): Promise<NotificationPreferences> {
+    return this.announcementsRepo.getNotificationPreferences(userId);
+  }
+
+  updateNotificationPreferences(
+    userId: string,
+    updates: Partial<
+      Pick<
+        NotificationPreferences,
+        'inAppAnnouncements' | 'inAppInvitations' | 'pushAnnouncements' | 'pushInvitations'
+      >
+    >,
+  ): Promise<NotificationPreferences> {
+    return this.announcementsRepo.updateNotificationPreferences(userId, updates);
+  }
+
+  upsertPushSubscription(input: {
+    userId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    userAgent?: string;
+  }): Promise<void> {
+    return this.announcementsRepo.upsertPushSubscription(input);
+  }
+
+  removePushSubscription(userId: string, endpoint?: string): Promise<void> {
+    return this.announcementsRepo.removePushSubscription(userId, endpoint);
+  }
+
+  getPushSubscriptionStatus(
+    userId: string,
+    vapidPublicKey: string | null,
+  ): Promise<PushSubscriptionStatus> {
+    return this.announcementsRepo.getPushSubscriptionStatus(userId, vapidPublicKey);
+  }
+
+  deactivatePushSubscriptionById(subscriptionId: string): Promise<void> {
+    return this.announcementsRepo.deactivatePushSubscriptionById(subscriptionId);
   }
 
   // Admin & Audit

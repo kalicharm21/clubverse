@@ -1994,6 +1994,7 @@ export class OperationsRepository {
             id: c.id,
             name: c.name,
             slug: c.slug,
+            clubType: c.clubType as ClubOverviewItem['club']['clubType'],
             category: c.category as ClubOverviewItem['club']['category'],
             tagline: c.tagline,
             description: c.description,

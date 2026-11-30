@@ -50,7 +50,7 @@ interface AuthContextValue {
   resendVerificationEmail: (email: string) => Promise<void>;
   requestPasswordReset: (email: string) => Promise<void>;
   completePasswordReset: (newPassword: string) => Promise<void>;
-  refreshSession: () => Promise<void>;
+  refreshSession: () => Promise<AuthSessionResponse>;
   logout: () => Promise<void>;
   switchContext: (context: WorkspaceContextType, clubId?: string) => void;
   hasPermission: (permission: CoreMemberPermission) => boolean;
@@ -309,7 +309,8 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
     [isDemoMode, supabase],
   );
 
-  const refreshSession = useCallback(async () => {
+ // 2. Replace refreshSession and switchContext in AuthProvider:
+  const refreshSession = useCallback(async (): Promise<AuthSessionResponse> => {
     const next = await apiClient.getMe();
     sessionRef.current = next;
     setSession(next);
@@ -318,6 +319,7 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
       setActiveContext(defaults.context);
       setActiveClubId(defaults.clubId);
     }
+    return next;
   }, [activeClubId]);
 
   const logout = useCallback(async () => {
@@ -338,11 +340,12 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
 
   const switchContext = useCallback(
     (context: WorkspaceContextType, clubId?: string) => {
-      if (!session) return;
-      if (context === 'super_admin' && !session.user.isSuperAdmin) return;
+      const currentSession = sessionRef.current;
+      if (!currentSession) return;
+      if (context === 'super_admin' && !currentSession.user.isSuperAdmin) return;
       if (context === 'club_admin') {
         const target =
-          session.memberships.find(
+          currentSession.memberships.find(
             (m) => isClubOfficerRole(m.role) && (!clubId || m.clubId === clubId),
           ) || null;
         if (!target) return;
@@ -352,7 +355,7 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
       }
       if (context === 'core_member') {
         const target =
-          session.memberships.find(
+          currentSession.memberships.find(
             (m) => m.role === 'core_member' && (!clubId || m.clubId === clubId),
           ) || null;
         if (!target) return;
@@ -363,7 +366,7 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
       setActiveContext(context);
       if (context === 'student') setActiveClubId(null);
     },
-    [session],
+    [],
   );
 
   const activeMembership = useMemo(() => {

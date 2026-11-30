@@ -1,13 +1,26 @@
 import {z} from 'zod';
 import {
+  ANNOUNCEMENT_AUDIENCE_TYPES,
+  ANNOUNCEMENT_PRIORITIES,
   CLUB_CATEGORIES,
   CLUB_ROLES,
+  CLUB_TYPES,
   CORE_MEMBER_PERMISSIONS,
   EVENT_CATEGORIES,
   FORM_FIELD_TYPES,
   normalizePermissionInput,
   type CoreMemberPermission,
 } from '../constants/permissions.ts';
+
+export function sanitizeAnnouncementText(raw: string): string {
+  return raw
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, '')
+    .replace(/on\w+\s*=\s*(['"]).*?\1/gi, '')
+    .replace(/javascript:/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+}
 
 const permissionArraySchema = z
   .array(z.string())
@@ -118,6 +131,40 @@ const instagramUrlInputSchema = z
     }
   });
 
+const linkedinUrlInputSchema = z
+  .string()
+  .trim()
+  .max(250)
+  .transform((val, ctx): string => {
+    if (!val) return '';
+    const candidate = /^https?:\/\//i.test(val) ? val : `https://${val}`;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'LinkedIn URL must use http or https protocol',
+        });
+        return z.NEVER;
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'linkedin.com' && !host.endsWith('.linkedin.com')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enter a valid linkedin.com company or club page URL',
+        });
+        return z.NEVER;
+      }
+      return parsed.toString();
+    } catch {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Invalid LinkedIn URL format',
+      });
+      return z.NEVER;
+    }
+  });
+
 const safeOptionalHttpUrlSchema = z
   .string()
   .trim()
@@ -160,11 +207,14 @@ export const createClubSchema = z.object({
     .min(3)
     .max(80)
     .optional(),
+  clubType: z.enum(CLUB_TYPES).default('tech'),
   category: z.enum(CLUB_CATEGORIES),
   tagline: z.string().trim().min(8, 'Tagline must be at least 8 characters').max(140),
   description: z.string().trim().min(20, 'Description must be at least 20 characters').max(1500),
   meetingSchedule: z.string().trim().min(4).max(120),
   contactEmail: z.string().trim().email('Valid contact email is required'),
+  websiteUrl: safeOptionalHttpUrlSchema.optional(),
+  linkedinUrl: linkedinUrlInputSchema.optional(),
   instagramUrl: instagramUrlInputSchema.optional(),
   foundedYear: z.coerce.number().int().min(1950).max(2100).optional(),
   status: z.enum(['active', 'inactive', 'pending_review']).optional(),
@@ -180,11 +230,14 @@ export const updateClubSchema = z
       .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Slug must contain lowercase letters, numbers, and hyphens only')
       .min(3)
       .max(80),
+    clubType: z.enum(CLUB_TYPES),
     category: z.enum(CLUB_CATEGORIES),
     tagline: z.string().trim().min(8, 'Tagline must be at least 8 characters').max(140),
     description: z.string().trim().min(20, 'Description must be at least 20 characters').max(1500),
     meetingSchedule: z.string().trim().min(4).max(120),
     contactEmail: z.string().trim().email('Valid contact email is required'),
+    websiteUrl: safeOptionalHttpUrlSchema.optional(),
+    linkedinUrl: linkedinUrlInputSchema.optional(),
     instagramUrl: instagramUrlInputSchema.optional(),
     logoUrl: z.string().trim().max(500).optional(),
   })
@@ -226,6 +279,7 @@ export const createInvitationSchema = z.object({
   email: z.string().trim().email('Enter a valid institutional email address'),
   role: z.enum(CLUB_ROLES).default('core_member'),
   title: z.string().trim().min(2, 'Role title is required').max(60).optional(),
+  personalMessage: z.string().trim().max(500).optional().default(''),
   permissions: permissionArraySchema.default([]),
   replaceExisting: z.boolean().default(false),
 });
@@ -234,6 +288,7 @@ export const assignLeadershipSchema = z.object({
   email: z.string().trim().email('Enter a valid institutional email address'),
   role: z.enum(['president', 'vice_president']),
   title: z.string().trim().min(2).max(60).optional(),
+  personalMessage: z.string().trim().max(500).optional().default(''),
   replaceExisting: z.boolean().default(false),
   sendInvitation: z.boolean().default(true),
 });
@@ -411,6 +466,68 @@ export const updateUserStatusSchema = z.object({
 export const updateSystemSettingsSchema = z.object({
   requireClubApproval: z.boolean().optional(),
   allowStudentEventFeedback: z.boolean().optional(),
+});
+
+export const createAnnouncementSchema = z
+  .object({
+    title: z
+      .string()
+      .trim()
+      .min(4, 'Title must be at least 4 characters')
+      .max(140)
+      .transform(sanitizeAnnouncementText),
+    body: z
+      .string()
+      .trim()
+      .min(10, 'Announcement body must be at least 10 characters')
+      .max(4000)
+      .transform(sanitizeAnnouncementText),
+    audienceType: z.enum(ANNOUNCEMENT_AUDIENCE_TYPES),
+    clubId: z.string().trim().min(1).nullable().optional(),
+    eventId: z.string().trim().min(1).nullable().optional(),
+    priority: z.enum(ANNOUNCEMENT_PRIORITIES).default('normal'),
+    isPinned: z.boolean().default(false),
+    publishNow: z.boolean().default(true),
+  })
+  .refine(
+    (data) =>
+      data.audienceType === 'all_students' ? !data.eventId : Boolean(data.eventId),
+    {
+      message:
+        'Event-registrant announcements require an eventId; All-Students announcements must not include an eventId',
+      path: ['eventId'],
+    },
+  );
+
+export const updateAnnouncementSchema = z
+  .object({
+    title: z.string().trim().min(4).max(140).transform(sanitizeAnnouncementText).optional(),
+    body: z.string().trim().min(10).max(4000).transform(sanitizeAnnouncementText).optional(),
+    priority: z.enum(ANNOUNCEMENT_PRIORITIES).optional(),
+    isPinned: z.boolean().optional(),
+    notifyStudents: z.boolean().default(false),
+  })
+  .strict();
+
+export const deleteAnnouncementSchema = z.object({
+  reason: z.string().trim().max(300).optional().default('Removed by authorized publisher'),
+});
+
+export const updateNotificationPreferencesSchema = z
+  .object({
+    inAppAnnouncements: z.boolean().optional(),
+    inAppInvitations: z.boolean().optional(),
+    pushAnnouncements: z.boolean().optional(),
+    pushInvitations: z.boolean().optional(),
+  })
+  .strict();
+
+export const pushSubscribeSchema = z.object({
+  endpoint: z.string().trim().url('Invalid push endpoint URL').max(1000),
+  keys: z.object({
+    p256dh: z.string().trim().min(16).max(512),
+    auth: z.string().trim().min(8).max(256),
+  }),
 });
 
 export {CORE_MEMBER_PERMISSIONS};

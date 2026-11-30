@@ -54,6 +54,16 @@ const MyRegistrationsPage = React.lazy(() =>
     default: m.MyRegistrationsPage,
   })),
 );
+const StudentAnnouncementsPage = React.lazy(() =>
+  import('./pages/student/StudentAnnouncementsPage.tsx').then((m) => ({
+    default: m.StudentAnnouncementsPage,
+  })),
+);
+const StudentInvitationsPage = React.lazy(() =>
+  import('./pages/student/StudentInvitationsPage.tsx').then((m) => ({
+    default: m.StudentInvitationsPage,
+  })),
+);
 const StudentSettingsPage = React.lazy(() =>
   import('./pages/student/StudentSettingsPage.tsx').then((m) => ({
     default: m.StudentSettingsPage,
@@ -73,6 +83,11 @@ const ClubTeamPage = React.lazy(() =>
 );
 const ClubEventsPage = React.lazy(() =>
   import('./pages/club/ClubEventsPage.tsx').then((m) => ({default: m.ClubEventsPage})),
+);
+const AnnouncementsManagePage = React.lazy(() =>
+  import('./pages/club/AnnouncementsManagePage.tsx').then((m) => ({
+    default: m.AnnouncementsManagePage,
+  })),
 );
 const FormBuilderPage = React.lazy(() =>
   import('./pages/club/FormBuilderPage.tsx').then((m) => ({default: m.FormBuilderPage})),
@@ -138,9 +153,10 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: 1,
-      staleTime: 30_000,
-      gcTime: 5 * 60_000,
+      staleTime: 60_000,
+      gcTime: 10 * 60_000,
       refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
     },
   },
 });
@@ -228,6 +244,22 @@ export function AppRoutes() {
             }
           />
           <Route
+            path="student/announcements"
+            element={
+              <RequireContextRoute allowedContexts={['student', 'club_admin', 'core_member']}>
+                <StudentAnnouncementsPage />
+              </RequireContextRoute>
+            }
+          />
+          <Route
+            path="student/invitations"
+            element={
+              <RequireContextRoute allowedContexts={['student', 'club_admin', 'core_member']}>
+                <StudentInvitationsPage />
+              </RequireContextRoute>
+            }
+          />
+          <Route
             path="student/settings"
             element={
               <RequireContextRoute allowedContexts={['student', 'club_admin', 'core_member']}>
@@ -235,6 +267,7 @@ export function AppRoutes() {
               </RequireContextRoute>
             }
           />
+
           {/* Club Officer (President & Vice President) Experience */}
           <Route
             path="club-admin/dashboard"
@@ -265,6 +298,14 @@ export function AppRoutes() {
             element={
               <RequireContextRoute allowedContexts={['club_admin']}>
                 <ClubEventsPage />
+              </RequireContextRoute>
+            }
+          />
+          <Route
+            path="club-admin/announcements"
+            element={
+              <RequireContextRoute allowedContexts={['club_admin']}>
+                <AnnouncementsManagePage />
               </RequireContextRoute>
             }
           />
@@ -326,6 +367,14 @@ export function AppRoutes() {
                 requiredPermission="MANAGE_EVENTS"
               >
                 <ClubEventsPage />
+              </RequireContextRoute>
+            }
+          />
+          <Route
+            path="core/announcements"
+            element={
+              <RequireContextRoute allowedContexts={['core_member']}>
+                <AnnouncementsManagePage />
               </RequireContextRoute>
             }
           />
@@ -409,6 +458,14 @@ export function AppRoutes() {
             element={
               <RequireContextRoute allowedContexts={['super_admin']}>
                 <AdminEventsPage />
+              </RequireContextRoute>
+            }
+          />
+          <Route
+            path="admin/announcements"
+            element={
+              <RequireContextRoute allowedContexts={['super_admin']}>
+                <AnnouncementsManagePage />
               </RequireContextRoute>
             }
           />

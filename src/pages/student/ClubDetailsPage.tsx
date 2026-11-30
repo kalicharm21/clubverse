@@ -1,8 +1,23 @@
 import React, {useState} from 'react';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
-import {AlertCircle, ArrowLeft, Calendar, Instagram, Mail, MapPin, UserMinus, UserPlus, Users} from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Calendar,
+  Globe,
+  Instagram,
+  Linkedin,
+  Mail,
+  MapPin,
+  UserMinus,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import {Link, useParams} from 'react-router-dom';
-import {CLUB_ROLE_LABELS} from '../../../shared/constants/permissions.ts';
+import {
+  CLUB_ROLE_LABELS,
+  CLUB_TYPE_LABELS,
+} from '../../../shared/constants/permissions.ts';
 import {apiClient} from '../../adapters/ApiDataAdapter.ts';
 import {Button} from '../../components/ui/Button.tsx';
 import {Card} from '../../components/ui/FormControls.tsx';
@@ -105,9 +120,20 @@ export const ClubDetailsPage: React.FC = () => {
           <div className="flex items-start gap-4">
             <ClubLogo name={club.name} logoUrl={club.logoUrl} size="lg" />
             <div>
-              <p className="text-xs font-medium text-violet-700">
-                {club.category} · Founded {club.foundedYear}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                    club.clubType === 'tech'
+                      ? 'bg-indigo-50 text-indigo-700'
+                      : 'bg-emerald-50 text-emerald-700'
+                  }`}
+                >
+                  {CLUB_TYPE_LABELS[club.clubType]}
+                </span>
+                <p className="text-xs font-medium text-violet-700">
+                  {club.category} · Founded {club.foundedYear}
+                </p>
+              </div>
               <h1 className="mt-1 font-display text-2xl font-bold text-slate-900">{club.name}</h1>
               <p className="mt-1 text-sm text-slate-600">{club.tagline}</p>
               <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-500">
@@ -145,11 +171,29 @@ export const ClubDetailsPage: React.FC = () => {
         <div className="mt-6 border-t border-slate-100 pt-6">
           <h2 className="font-display text-sm font-semibold text-slate-900">About the Club</h2>
           <p className="mt-2 text-sm text-slate-600 leading-relaxed">{club.description}</p>
-          <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-500">
+          <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-slate-500">
             <span className="inline-flex items-center gap-1.5">
               <Mail className="h-3.5 w-3.5" />
               {club.contactEmail}
             </span>
+            {club.websiteUrl && (
+              <SafeExternalLink
+                href={club.websiteUrl}
+                className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-slate-900 hover:underline"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                Official Website
+              </SafeExternalLink>
+            )}
+            {club.linkedinUrl && (
+              <SafeExternalLink
+                href={club.linkedinUrl}
+                className="inline-flex items-center gap-1.5 font-medium text-sky-700 hover:text-sky-800 hover:underline"
+              >
+                <Linkedin className="h-3.5 w-3.5" />
+                LinkedIn Page
+              </SafeExternalLink>
+            )}
             {club.instagramUrl && (
               <SafeExternalLink
                 href={club.instagramUrl}

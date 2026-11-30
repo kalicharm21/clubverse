@@ -59,6 +59,7 @@ export const clubs = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     name: text('name').notNull().unique(),
     slug: text('slug').notNull().unique(),
+    clubType: text('club_type').notNull().default('tech'),
     category: text('category').notNull(),
     tagline: text('tagline').notNull().default(''),
     description: text('description').notNull(),
@@ -66,6 +67,8 @@ export const clubs = pgTable(
     contactEmail: text('contact_email').notNull().default(''),
     foundedYear: integer('founded_year').notNull().default(2024),
     meetingSchedule: text('meeting_schedule').notNull().default(''),
+    websiteUrl: text('website_url').notNull().default(''),
+    linkedinUrl: text('linkedin_url').notNull().default(''),
     instagramUrl: text('instagram_url').notNull().default(''),
     status: text('status').notNull().default('pending'),
     followerCount: integer('follower_count').notNull().default(0),
@@ -76,6 +79,11 @@ export const clubs = pgTable(
   (table) => [
     index('idx_clubs_status_category').on(table.status, table.category),
     index('idx_clubs_status_followers').on(table.status, table.followerCount),
+    index('idx_clubs_status_type_followers').on(table.status, table.clubType, table.followerCount),
+    check(
+      'chk_clubs_club_type',
+      sql`${table.clubType} IN ('tech', 'non_tech')`,
+    ),
     check(
       'chk_clubs_status',
       sql`${table.status} IN ('pending', 'pending_review', 'active', 'inactive', 'suspended')`,
@@ -127,7 +135,7 @@ export const clubMemberships = pgTable(
   ],
 );
 
-// 3b. club_invitations (Phase 4 secure tokenized invitations — only SHA-256 hash stored)
+// 3b. club_invitations (Secure tokenized & in-app Student Invitation Centre)
 export const clubInvitations = pgTable(
   'club_invitations',
   {
@@ -140,6 +148,7 @@ export const clubInvitations = pgTable(
     normalizedEmail: text('normalized_email').notNull(),
     intendedRole: text('intended_role').notNull(),
     title: text('title').notNull().default('Member'),
+    personalMessage: text('personal_message').notNull().default(''),
     permissions: jsonb('permissions').$type<CoreMemberPermission[]>().notNull().default([]),
     tokenHash: text('token_hash').notNull().unique(),
     status: text('status').notNull().default('pending'),
@@ -147,6 +156,7 @@ export const clubInvitations = pgTable(
     expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(),
     acceptedAt: timestamp('accepted_at', {withTimezone: true}),
     acceptedUserId: uuid('accepted_user_id').references(() => users.id, {onDelete: 'set null'}),
+    declinedAt: timestamp('declined_at', {withTimezone: true}),
     revokedAt: timestamp('revoked_at', {withTimezone: true}),
     revokedBy: uuid('revoked_by').references(() => users.id, {onDelete: 'set null'}),
     createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
@@ -162,7 +172,7 @@ export const clubInvitations = pgTable(
     ),
     check(
       'chk_club_invitations_status',
-      sql`${table.status} IN ('pending', 'accepted', 'expired', 'revoked')`,
+      sql`${table.status} IN ('pending', 'accepted', 'declined', 'expired', 'revoked')`,
     ),
   ],
 );
@@ -565,11 +575,15 @@ export const notifications = pgTable(
     title: text('title').notNull(),
     message: text('message').notNull(),
     link: text('link'),
+    dedupeKey: text('dedupe_key'),
     isRead: boolean('is_read').notNull().default(false),
     createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
   },
   (table) => [
     index('idx_notifications_user_read_created').on(table.userId, table.isRead, table.createdAt),
+    uniqueIndex('uq_notifications_user_dedupe_key')
+      .on(table.userId, table.dedupeKey)
+      .where(sql`${table.dedupeKey} IS NOT NULL`),
   ],
 );
 
@@ -629,4 +643,149 @@ export const authSessions = pgTable(
     revokedAt: timestamp('revoked_at', {withTimezone: true}),
   },
   (table) => [index('idx_auth_sessions_user_seen').on(table.userId, table.lastSeenAt)],
+);
+
+// 18. announcements (24-hour expiring institution-wide & event-registrant announcements)
+export const announcements = pgTable(
+  'announcements',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    publisherId: uuid('publisher_id')
+      .notNull()
+      .references(() => users.id, {onDelete: 'restrict'}),
+    publisherName: text('publisher_name').notNull(),
+    publisherRole: text('publisher_role').notNull(),
+    audienceType: text('audience_type').notNull(),
+    clubId: uuid('club_id').references(() => clubs.id, {onDelete: 'set null'}),
+    eventId: uuid('event_id').references(() => events.id, {onDelete: 'set null'}),
+    title: text('title').notNull(),
+    bodySanitized: text('body_sanitized').notNull(),
+    priority: text('priority').notNull().default('normal'),
+    isPinned: boolean('is_pinned').notNull().default(false),
+    status: text('status').notNull().default('draft'),
+    publishedAt: timestamp('published_at', {withTimezone: true}),
+    expiresAt: timestamp('expires_at', {withTimezone: true}),
+    deletedAt: timestamp('deleted_at', {withTimezone: true}),
+    deletedBy: uuid('deleted_by').references(() => users.id, {onDelete: 'set null'}),
+    deleteReason: text('delete_reason').notNull().default(''),
+    version: integer('version').notNull().default(1),
+    createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_announcements_active_feed')
+      .on(table.status, table.expiresAt, table.isPinned, table.publishedAt)
+      .where(sql`${table.status} = 'published'`),
+    index('idx_announcements_event_active')
+      .on(table.eventId, table.status, table.expiresAt)
+      .where(sql`${table.eventId} IS NOT NULL`),
+    index('idx_announcements_club_created')
+      .on(table.clubId, table.createdAt)
+      .where(sql`${table.clubId} IS NOT NULL`),
+    check(
+      'chk_announcements_audience_type',
+      sql`${table.audienceType} IN ('all_students', 'event_registrants')`,
+    ),
+    check(
+      'chk_announcements_priority',
+      sql`${table.priority} IN ('normal', 'high', 'urgent')`,
+    ),
+    check(
+      'chk_announcements_status',
+      sql`${table.status} IN ('draft', 'published', 'unpublished', 'archived', 'expired', 'deleted')`,
+    ),
+    check(
+      'chk_announcements_event_audience_ref',
+      sql`(${table.audienceType} = 'all_students' AND ${table.eventId} IS NULL) OR (${table.audienceType} = 'event_registrants' AND ${table.eventId} IS NOT NULL)`,
+    ),
+    check(
+      'chk_announcements_24h_expiry',
+      sql`${table.publishedAt} IS NULL OR ${table.expiresAt} = ${table.publishedAt} + INTERVAL '24 hours'`,
+    ),
+  ],
+);
+
+// 19. announcement_read_receipts
+export const announcementReadReceipts = pgTable(
+  'announcement_read_receipts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    announcementId: uuid('announcement_id')
+      .notNull()
+      .references(() => announcements.id, {onDelete: 'cascade'}),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, {onDelete: 'cascade'}),
+    readAt: timestamp('read_at', {withTimezone: true}).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_announcement_read_receipt').on(table.announcementId, table.userId),
+    index('idx_announcement_read_receipts_user').on(table.userId, table.readAt),
+  ],
+);
+
+// 20. notification_preferences
+export const notificationPreferences = pgTable('notification_preferences', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, {onDelete: 'cascade'}),
+  inAppAnnouncements: boolean('in_app_announcements').notNull().default(true),
+  inAppInvitations: boolean('in_app_invitations').notNull().default(true),
+  pushAnnouncements: boolean('push_announcements').notNull().default(true),
+  pushInvitations: boolean('push_invitations').notNull().default(true),
+  updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
+});
+
+// 21. push_subscriptions
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, {onDelete: 'cascade'}),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent').notNull().default(''),
+    isActive: boolean('is_active').notNull().default(true),
+    lastDeliveredAt: timestamp('last_delivered_at', {withTimezone: true}),
+    revokedAt: timestamp('revoked_at', {withTimezone: true}),
+    createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_push_subscriptions_user_active')
+      .on(table.userId, table.isActive)
+      .where(sql`${table.isActive} = true`),
+  ],
+);
+
+// 22. notification_outbox (Keyset-batched, lock-safe background delivery queue)
+export const notificationOutbox = pgTable(
+  'notification_outbox',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    kind: text('kind').notNull(),
+    entityId: uuid('entity_id').notNull(),
+    audienceType: text('audience_type').notNull(),
+    eventId: uuid('event_id').references(() => events.id, {onDelete: 'set null'}),
+    status: text('status').notNull().default('pending'),
+    cursorUserId: uuid('cursor_user_id'),
+    processedCount: integer('processed_count').notNull().default(0),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    nextRetryAt: timestamp('next_retry_at', {withTimezone: true}).defaultNow().notNull(),
+    lastError: text('last_error').notNull().default(''),
+    completedAt: timestamp('completed_at', {withTimezone: true}),
+    createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_notification_outbox_poll')
+      .on(table.status, table.nextRetryAt)
+      .where(sql`${table.status} IN ('pending', 'processing')`),
+    index('idx_notification_outbox_entity').on(table.entityId, table.status),
+    check(
+      'chk_notification_outbox_status',
+      sql`${table.status} IN ('pending', 'processing', 'completed', 'cancelled', 'failed')`,
+    ),
+  ],
 );

@@ -1110,3 +1110,47 @@ BEGIN
   END IF;
 END
 $$;
+
+ALTER TABLE IF EXISTS public.announcements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.announcement_read_receipts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.notification_outbox ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.notification_preferences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.push_subscriptions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS announcements_app_policy ON public.announcements;
+CREATE POLICY announcements_app_policy ON public.announcements
+  FOR ALL TO campusverse_app
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS announcement_read_receipts_app_policy ON public.announcement_read_receipts;
+CREATE POLICY announcement_read_receipts_app_policy ON public.announcement_read_receipts
+  FOR ALL TO campusverse_app
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS notification_outbox_app_policy ON public.notification_outbox;
+CREATE POLICY notification_outbox_app_policy ON public.notification_outbox
+  FOR ALL TO campusverse_app
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS notification_preferences_app_policy ON public.notification_preferences;
+CREATE POLICY notification_preferences_app_policy ON public.notification_preferences
+  FOR ALL TO campusverse_app
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS push_subscriptions_app_policy ON public.push_subscriptions;
+CREATE POLICY push_subscriptions_app_policy ON public.push_subscriptions
+  FOR ALL TO campusverse_app
+  USING (true)
+  WITH CHECK (true);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  public.announcements,
+  public.announcement_read_receipts,
+  public.notification_outbox,
+  public.notification_preferences,
+  public.push_subscriptions
+TO campusverse_app;

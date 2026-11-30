@@ -1,6 +1,7 @@
-import {and, desc, eq, inArray, or, sql} from 'drizzle-orm';
+import {and, desc, eq, lte, or, sql} from 'drizzle-orm';
 import {
-  CORE_MEMBER_PERMISSIONS,
+  CLUB_ROLE_LABELS,
+  DEFAULT_OFFICER_PERMISSIONS,
   MAX_CORE_SCANNERS_PER_CLUB,
   isClubOfficerRole,
   type CoreMemberPermission,
@@ -82,6 +83,7 @@ export class InvitationsRepository {
     email: string;
     role: 'president' | 'vice_president';
     title?: string;
+    personalMessage?: string;
     replaceExisting?: boolean;
     sendInvitation?: boolean;
     actorUserId: string;
@@ -133,17 +135,16 @@ export class InvitationsRepository {
         );
       }
 
-      let replacedUserId: string | null = null;
-      if (existingLeader && existingLeader.userId !== targetUser?.id && input.replaceExisting) {
-        await tx
-          .update(clubMemberships)
-          .set({status: 'inactive', updatedAt: new Date()})
-          .where(eq(clubMemberships.id, existingLeader.id));
-        replacedUserId = existingLeader.userId;
-      }
-
-      // If target account already exists AND caller wants direct assignment (`sendInvitation: false`)
       if (targetUser && input.sendInvitation === false) {
+        let replacedUserId: string | null = null;
+        if (existingLeader && existingLeader.userId !== targetUser.id && input.replaceExisting) {
+          await tx
+            .update(clubMemberships)
+            .set({status: 'inactive', updatedAt: new Date()})
+            .where(eq(clubMemberships.id, existingLeader.id));
+          replacedUserId = existingLeader.userId;
+        }
+
         const [upserted] = await tx
           .insert(clubMemberships)
           .values({
@@ -151,7 +152,7 @@ export class InvitationsRepository {
             userId: targetUser.id,
             membershipRole: input.role,
             title,
-            permissions: [...CORE_MEMBER_PERMISSIONS],
+            permissions: [...DEFAULT_OFFICER_PERMISSIONS],
             status: 'active',
             assignedBy: isUuid(input.actorUserId) ? input.actorUserId : null,
           })
@@ -160,7 +161,7 @@ export class InvitationsRepository {
             set: {
               membershipRole: input.role,
               title,
-              permissions: [...CORE_MEMBER_PERMISSIONS],
+              permissions: [...DEFAULT_OFFICER_PERMISSIONS],
               status: 'active',
               assignedBy: isUuid(input.actorUserId) ? input.actorUserId : null,
               updatedAt: new Date(),
@@ -187,7 +188,6 @@ export class InvitationsRepository {
         };
       }
 
-      // Otherwise issue a secure SHA-256 tokenized invitation (inviter never creates/sets passwords)
       const now = new Date();
       await tx
         .update(clubInvitations)
@@ -217,7 +217,8 @@ export class InvitationsRepository {
           normalizedEmail,
           intendedRole: input.role,
           title,
-          permissions: [...CORE_MEMBER_PERMISSIONS],
+          personalMessage: input.personalMessage?.trim() || '',
+          permissions: [...DEFAULT_OFFICER_PERMISSIONS],
           tokenHash,
           status: 'pending',
           deliveryMode,
@@ -225,12 +226,29 @@ export class InvitationsRepository {
         })
         .returning();
 
+      if (targetUser) {
+        await tx.insert(notifications).values({
+          userId: targetUser.id,
+          type: 'invitation',
+          title: `Club Invitation: ${clubRow.name}`,
+          message: `You have been invited to join ${clubRow.name} as ${defaultTitleForRole(input.role)}. Open Invitations to accept.`,
+          link: '/app/student/invitations',
+          dedupeKey: `invite:${inserted.id}`,
+        });
+      }
+
       return {
         mode: 'invited' as const,
-        invitation: mapInvitationRow(inserted, {clubName: clubRow.name}),
+        invitation: mapInvitationRow(inserted, {
+          clubName: clubRow.name,
+          clubLogoUrl: clubRow.logoUrl,
+        }),
         rawToken,
         clubName: clubRow.name,
-        replacedUserId,
+        replacedUserId:
+          existingLeader && existingLeader.userId !== targetUser?.id
+            ? existingLeader.userId
+            : null,
       };
     });
 
@@ -261,6 +279,7 @@ export class InvitationsRepository {
     email: string;
     role: ClubRole;
     title?: string;
+    personalMessage?: string;
     permissions: CoreMemberPermission[];
     inviterUserId: string;
     replaceExisting?: boolean;
@@ -274,8 +293,8 @@ export class InvitationsRepository {
     }
 
     const effectivePermissions: CoreMemberPermission[] = isClubOfficerRole(input.role)
-      ? [...CORE_MEMBER_PERMISSIONS]
-      : [...input.permissions];
+      ? [...DEFAULT_OFFICER_PERMISSIONS]
+      : input.permissions.filter((p) => p !== 'PUBLISH_INSTITUTION_ANNOUNCEMENTS');
     const title = input.title?.trim() || defaultTitleForRole(input.role);
 
     const created = await withRlsTransaction('invitations.create', async (tx) => {
@@ -308,7 +327,6 @@ export class InvitationsRepository {
         await this.checkCoreScannerLimitTx(tx, input.clubId);
       }
 
-      // Supersede any existing pending invite for this email & club (or leadership role)
       const now = new Date();
       await tx
         .update(clubInvitations)
@@ -340,6 +358,7 @@ export class InvitationsRepository {
           normalizedEmail,
           intendedRole: input.role,
           title,
+          personalMessage: input.personalMessage?.trim() || '',
           permissions: effectivePermissions,
           tokenHash,
           status: 'pending',
@@ -348,8 +367,28 @@ export class InvitationsRepository {
         })
         .returning();
 
+      const [targetUser] = await tx
+        .select({id: users.id})
+        .from(users)
+        .where(eq(users.normalizedEmail, normalizedEmail))
+        .limit(1);
+
+      if (targetUser) {
+        await tx.insert(notifications).values({
+          userId: targetUser.id,
+          type: 'invitation',
+          title: `Club Invitation: ${clubRow.name}`,
+          message: `You have been invited to join ${clubRow.name} as ${defaultTitleForRole(input.role)} (${title}).`,
+          link: '/app/student/invitations',
+          dedupeKey: `invite:${inserted.id}`,
+        });
+      }
+
       return {
-        invitation: mapInvitationRow(inserted, {clubName: clubRow.name}),
+        invitation: mapInvitationRow(inserted, {
+          clubName: clubRow.name,
+          clubLogoUrl: clubRow.logoUrl,
+        }),
         rawToken,
         clubName: clubRow.name,
       };
@@ -369,6 +408,50 @@ export class InvitationsRepository {
     return created.invitation;
   }
 
+  async listInvitationsForEmail(email: string): Promise<ClubInvitation[]> {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) return [];
+
+    return withRlsTransaction(
+      'invitations.listForStudentEmail',
+      async (tx) => {
+        const now = new Date();
+        await tx
+          .update(clubInvitations)
+          .set({status: 'expired', updatedAt: now})
+          .where(
+            and(
+              eq(clubInvitations.normalizedEmail, normalizedEmail),
+              eq(clubInvitations.status, 'pending'),
+              lte(clubInvitations.expiresAt, now),
+            ),
+          );
+
+        const rows = await tx
+          .select({
+            inv: clubInvitations,
+            clubName: clubs.name,
+            clubLogoUrl: clubs.logoUrl,
+            inviterName: users.displayName,
+          })
+          .from(clubInvitations)
+          .innerJoin(clubs, eq(clubInvitations.clubId, clubs.id))
+          .leftJoin(users, eq(clubInvitations.inviterUserId, users.id))
+          .where(eq(clubInvitations.normalizedEmail, normalizedEmail))
+          .orderBy(desc(clubInvitations.createdAt));
+
+        return rows.map((r) =>
+          mapInvitationRow(r.inv, {
+            clubName: r.clubName,
+            clubLogoUrl: r.clubLogoUrl,
+            inviterName: r.inviterName ?? undefined,
+          }),
+        );
+      },
+      {globalRole: 'invitation_activator'},
+    );
+  }
+
   async listClubInvitations(clubId: string): Promise<ClubInvitation[]> {
     if (!isUuid(clubId)) return [];
     return withRlsTransaction('invitations.listForClub', async (tx) => {
@@ -376,6 +459,7 @@ export class InvitationsRepository {
         .select({
           inv: clubInvitations,
           clubName: clubs.name,
+          clubLogoUrl: clubs.logoUrl,
           inviterName: users.displayName,
         })
         .from(clubInvitations)
@@ -387,6 +471,7 @@ export class InvitationsRepository {
       return rows.map((r) =>
         mapInvitationRow(r.inv, {
           clubName: r.clubName,
+          clubLogoUrl: r.clubLogoUrl,
           inviterName: r.inviterName ?? undefined,
         }),
       );
@@ -439,7 +524,10 @@ export class InvitationsRepository {
         .returning();
 
       return {
-        invitation: mapInvitationRow(saved, {clubName: clubRow.name}),
+        invitation: mapInvitationRow(saved, {
+          clubName: clubRow.name,
+          clubLogoUrl: clubRow.logoUrl,
+        }),
         rawToken,
         clubName: clubRow.name,
       };
@@ -506,6 +594,7 @@ export class InvitationsRepository {
           .select({
             inv: clubInvitations,
             clubName: clubs.name,
+            clubLogoUrl: clubs.logoUrl,
             clubSlug: clubs.slug,
           })
           .from(clubInvitations)
@@ -518,7 +607,10 @@ export class InvitationsRepository {
           throw new NotFoundError('Invitation link is invalid or has been replaced');
         }
 
-        const mapped = mapInvitationRow(found.inv, {clubName: found.clubName});
+        const mapped = mapInvitationRow(found.inv, {
+          clubName: found.clubName,
+          clubLogoUrl: found.clubLogoUrl,
+        });
         const [existingUser] = await tx
           .select({id: users.id})
           .from(users)
@@ -534,6 +626,242 @@ export class InvitationsRepository {
       },
       {globalRole: 'invitation_activator'},
     );
+  }
+
+  private async executeInvitationAcceptanceTx(
+    tx: DbTx,
+    inv: typeof clubInvitations.$inferSelect,
+    actor: {
+      authUserId?: string;
+      userId?: string;
+      email: string;
+      name?: string;
+      department?: string;
+      yearOfStudy?: string;
+      emailVerified: boolean;
+      isBootstrapSuperAdmin: boolean;
+    },
+  ): Promise<{
+    invitation: ClubInvitation;
+    membership: ClubMembership;
+    user: UserAccount;
+  }> {
+    const normalizedEmail = actor.email.trim().toLowerCase();
+
+    if (inv.status === 'revoked') {
+      throw new BusinessRuleError('INVITATION_REVOKED', 'This invitation has been revoked');
+    }
+    if (inv.status === 'declined') {
+      throw new BusinessRuleError('INVITATION_DECLINED', 'This invitation has already been declined');
+    }
+    if (inv.status === 'accepted') {
+      throw new ConflictError('This invitation has already been accepted');
+    }
+    if (inv.expiresAt.getTime() <= Date.now() || inv.status === 'expired') {
+      await tx
+        .update(clubInvitations)
+        .set({status: 'expired', updatedAt: new Date()})
+        .where(eq(clubInvitations.id, inv.id));
+      throw new BusinessRuleError('INVITATION_EXPIRED', 'This invitation has expired');
+    }
+
+    if (inv.normalizedEmail !== normalizedEmail) {
+      throw new ForbiddenError(
+        `This invitation was issued to ${inv.inviteeEmail}. Sign in with that institutional email to accept.`,
+      );
+    }
+
+    const existingUsers = await tx
+      .select()
+      .from(users)
+      .where(
+        or(
+          actor.userId && isUuid(actor.userId) ? eq(users.id, actor.userId) : sql`false`,
+          actor.authUserId && isUuid(actor.authUserId)
+            ? eq(users.authUserId, actor.authUserId)
+            : sql`false`,
+          eq(users.normalizedEmail, normalizedEmail),
+        ),
+      )
+      .limit(1);
+
+    let userRow: typeof users.$inferSelect;
+    if (existingUsers[0]) {
+      const row = existingUsers[0];
+      const [updatedUser] = await tx
+        .update(users)
+        .set({
+          authUserId:
+            actor.authUserId && isUuid(actor.authUserId) ? actor.authUserId : row.authUserId,
+          displayName: actor.name?.trim() || row.displayName,
+          department: actor.department?.trim() || row.department,
+          yearOfStudy: actor.yearOfStudy?.trim() || row.yearOfStudy,
+          emailVerifiedAt: row.emailVerifiedAt || new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, row.id))
+        .returning();
+      userRow = updatedUser;
+    } else {
+      if (!actor.authUserId || !isUuid(actor.authUserId)) {
+        throw new NotFoundError('Authenticated user profile not found');
+      }
+      const displayName =
+        actor.name?.trim() ||
+        normalizedEmail
+          .split('@')[0]
+          .replace(/[._-]+/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+      const studentCode = `STU-${new Date().getFullYear()}-${actor.authUserId.slice(0, 6).toUpperCase()}`;
+      const [insertedUser] = await tx
+        .insert(users)
+        .values({
+          authUserId: actor.authUserId,
+          email: actor.email.trim(),
+          normalizedEmail,
+          displayName,
+          department: actor.department?.trim() || 'Computer Science & Engineering',
+          yearOfStudy: actor.yearOfStudy?.trim() || 'Undergraduate',
+          studentId: studentCode,
+          globalRole: actor.isBootstrapSuperAdmin ? 'super_admin' : 'user',
+          accountStatus: 'active',
+          emailVerifiedAt: new Date(),
+        })
+        .returning();
+      userRow = insertedUser;
+    }
+
+    const [clubRow] = await tx.select().from(clubs).where(eq(clubs.id, inv.clubId)).limit(1);
+    if (!clubRow) throw new NotFoundError('Club not found');
+    if (clubRow.status !== 'active') {
+      throw new BusinessRuleError(
+        'CLUB_NOT_ACTIVE',
+        `Cannot accept invitation because ${clubRow.name} is currently ${clubRow.status.replace('_', ' ')}`,
+      );
+    }
+
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`club_invite_accept:${inv.clubId}`}))`,
+    );
+
+    const intendedRole = inv.intendedRole as ClubRole;
+    if (isClubOfficerRole(intendedRole)) {
+      const [currentHolder] = await tx
+        .select()
+        .from(clubMemberships)
+        .where(
+          and(
+            eq(clubMemberships.clubId, inv.clubId),
+            eq(clubMemberships.membershipRole, intendedRole),
+            eq(clubMemberships.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (currentHolder && currentHolder.userId !== userRow.id) {
+        await tx
+          .update(clubMemberships)
+          .set({status: 'inactive', updatedAt: new Date()})
+          .where(eq(clubMemberships.id, currentHolder.id));
+      }
+    }
+
+    const effectivePermissions: CoreMemberPermission[] = isClubOfficerRole(intendedRole)
+      ? [...DEFAULT_OFFICER_PERMISSIONS]
+      : ((inv.permissions || []) as CoreMemberPermission[]);
+
+    if (
+      intendedRole === 'core_member' &&
+      effectivePermissions.includes('SCAN_ATTENDANCE')
+    ) {
+      await this.checkCoreScannerLimitTx(tx, inv.clubId, userRow.id);
+    }
+
+    let membershipRow: typeof clubMemberships.$inferSelect;
+    try {
+      const [upserted] = await tx
+        .insert(clubMemberships)
+        .values({
+          clubId: inv.clubId,
+          userId: userRow.id,
+          membershipRole: intendedRole,
+          title: inv.title,
+          permissions: effectivePermissions,
+          status: 'active',
+          assignedBy: inv.inviterUserId,
+        })
+        .onConflictDoUpdate({
+          target: [clubMemberships.userId, clubMemberships.clubId],
+          set: {
+            membershipRole: intendedRole,
+            title: inv.title,
+            permissions: effectivePermissions,
+            status: 'active',
+            assignedBy: inv.inviterUserId,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+      membershipRow = upserted;
+    } catch (err: unknown) {
+      const msg = getPgErrorMessage(err);
+      if (msg.includes('SCANNER_SLOT_LIMIT_EXCEEDED')) {
+        throw new BusinessRuleError(
+          'SCANNER_SLOT_LIMIT_EXCEEDED',
+          `Maximum ${MAX_CORE_SCANNERS_PER_CLUB} active Core Members with QR scanning permission allowed per club.`,
+        );
+      }
+      if (isPgUniqueViolation(err)) {
+        throw new ConflictError('Role conflict while activating club membership');
+      }
+      throw err;
+    }
+
+    const now = new Date();
+    const [acceptedInv] = await tx
+      .update(clubInvitations)
+      .set({
+        status: 'accepted',
+        acceptedAt: now,
+        acceptedUserId: userRow.id,
+        updatedAt: now,
+      })
+      .where(eq(clubInvitations.id, inv.id))
+      .returning();
+
+    await tx.insert(notifications).values({
+      userId: userRow.id,
+      type: 'club',
+      title: `Invitation Accepted: ${clubRow.name}`,
+      message: `You are now active as ${inv.title} (${defaultTitleForRole(intendedRole)}) for ${clubRow.name}.`,
+      link: isClubOfficerRole(intendedRole)
+        ? '/app/club-admin/dashboard'
+        : '/app/core/dashboard',
+      dedupeKey: `invite-accepted:${inv.id}:${userRow.id}`,
+    });
+
+    if (inv.inviterUserId && inv.inviterUserId !== userRow.id) {
+      await tx.insert(notifications).values({
+        userId: inv.inviterUserId,
+        type: 'invitation',
+        title: `Invitation Accepted · ${clubRow.name}`,
+        message: `${userRow.displayName} accepted the ${CLUB_ROLE_LABELS[intendedRole]} invitation for ${clubRow.name}.`,
+        link: '/app/club-admin/team',
+        dedupeKey: `invite-accepted-inviter:${inv.id}:${inv.inviterUserId}`,
+      });
+    }
+
+    return {
+      invitation: mapInvitationRow(acceptedInv, {
+        clubName: clubRow.name,
+        clubLogoUrl: clubRow.logoUrl,
+      }),
+      membership: mapMembershipRow(membershipRow, {
+        clubName: clubRow.name,
+        userName: userRow.displayName,
+        userEmail: userRow.email,
+      }),
+      user: mapUserRow(userRow),
+    };
   }
 
   async acceptInvitation(input: {
@@ -575,196 +903,149 @@ export class InvitationsRepository {
           throw new NotFoundError('Invitation link is invalid or has been superseded');
         }
 
-        if (inv.status === 'revoked') {
-          throw new BusinessRuleError('INVITATION_REVOKED', 'This invitation has been revoked');
-        }
-        if (inv.status === 'accepted') {
-          throw new ConflictError('This invitation has already been accepted');
-        }
-        if (inv.expiresAt.getTime() <= Date.now() || inv.status === 'expired') {
-          await tx
-            .update(clubInvitations)
-            .set({status: 'expired', updatedAt: new Date()})
-            .where(eq(clubInvitations.id, inv.id));
-          throw new BusinessRuleError('INVITATION_EXPIRED', 'This invitation link has expired');
-        }
-
-        if (inv.normalizedEmail !== normalizedEmail) {
-          throw new ForbiddenError(
-            `This invitation was issued to ${inv.inviteeEmail}. Sign in with that institutional email to accept.`,
-          );
-        }
-
-        // Resolve existing user or provision once without duplicates
-        const existingUsers = await tx
-          .select()
-          .from(users)
-          .where(
-            or(
-              eq(users.authUserId, input.authUserId),
-              eq(users.normalizedEmail, normalizedEmail),
-            ),
-          )
-          .limit(1);
-
-        let userRow: typeof users.$inferSelect;
-        if (existingUsers[0]) {
-          const row = existingUsers[0];
-          const [updatedUser] = await tx
-            .update(users)
-            .set({
-              authUserId: input.authUserId,
-              displayName: input.name?.trim() || row.displayName,
-              department: input.department?.trim() || row.department,
-              yearOfStudy: input.yearOfStudy?.trim() || row.yearOfStudy,
-              emailVerifiedAt: row.emailVerifiedAt || new Date(),
-              updatedAt: new Date(),
-            })
-            .where(eq(users.id, row.id))
-            .returning();
-          userRow = updatedUser;
-        } else {
-          const displayName =
-            input.name?.trim() ||
-            normalizedEmail
-              .split('@')[0]
-              .replace(/[._-]+/g, ' ')
-              .replace(/\b\w/g, (c) => c.toUpperCase());
-          const studentCode = `STU-${new Date().getFullYear()}-${input.authUserId.slice(0, 6).toUpperCase()}`;
-          const [insertedUser] = await tx
-            .insert(users)
-            .values({
-              authUserId: input.authUserId,
-              email: input.email.trim(),
-              normalizedEmail,
-              displayName,
-              department: input.department?.trim() || 'Computer Science & Engineering',
-              yearOfStudy: input.yearOfStudy?.trim() || 'Undergraduate',
-              studentId: studentCode,
-              globalRole: input.isBootstrapSuperAdmin ? 'super_admin' : 'user',
-              accountStatus: 'active',
-              emailVerifiedAt: new Date(),
-            })
-            .returning();
-          userRow = insertedUser;
-        }
-
-        const [clubRow] = await tx.select().from(clubs).where(eq(clubs.id, inv.clubId)).limit(1);
-        if (!clubRow) throw new NotFoundError('Club not found');
-
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtext(${`club_invite_accept:${inv.clubId}`}))`,
-        );
-
-        const intendedRole = inv.intendedRole as ClubRole;
-        if (isClubOfficerRole(intendedRole)) {
-          // If an active leadership holder already occupies this seat, cleanly deactivate previous leadership role without deleting user
-          const [currentHolder] = await tx
-            .select()
-            .from(clubMemberships)
-            .where(
-              and(
-                eq(clubMemberships.clubId, inv.clubId),
-                eq(clubMemberships.membershipRole, intendedRole),
-                eq(clubMemberships.status, 'active'),
-              ),
-            )
-            .limit(1);
-          if (currentHolder && currentHolder.userId !== userRow.id) {
-            await tx
-              .update(clubMemberships)
-              .set({status: 'inactive', updatedAt: new Date()})
-              .where(eq(clubMemberships.id, currentHolder.id));
-          }
-        }
-
-        const effectivePermissions: CoreMemberPermission[] = isClubOfficerRole(intendedRole)
-          ? [...CORE_MEMBER_PERMISSIONS]
-          : ((inv.permissions || []) as CoreMemberPermission[]);
-
-        if (
-          intendedRole === 'core_member' &&
-          effectivePermissions.includes('SCAN_ATTENDANCE')
-        ) {
-          await this.checkCoreScannerLimitTx(tx, inv.clubId, userRow.id);
-        }
-
-        let membershipRow: typeof clubMemberships.$inferSelect;
-        try {
-          const [upserted] = await tx
-            .insert(clubMemberships)
-            .values({
-              clubId: inv.clubId,
-              userId: userRow.id,
-              membershipRole: intendedRole,
-              title: inv.title,
-              permissions: effectivePermissions,
-              status: 'active',
-              assignedBy: inv.inviterUserId,
-            })
-            .onConflictDoUpdate({
-              target: [clubMemberships.userId, clubMemberships.clubId],
-              set: {
-                membershipRole: intendedRole,
-                title: inv.title,
-                permissions: effectivePermissions,
-                status: 'active',
-                assignedBy: inv.inviterUserId,
-                updatedAt: new Date(),
-              },
-            })
-            .returning();
-          membershipRow = upserted;
-        } catch (err: unknown) {
-          const msg = getPgErrorMessage(err);
-          if (msg.includes('SCANNER_SLOT_LIMIT_EXCEEDED')) {
-            throw new BusinessRuleError(
-              'SCANNER_SLOT_LIMIT_EXCEEDED',
-              `Maximum ${MAX_CORE_SCANNERS_PER_CLUB} active Core Members with QR scanning permission allowed per club.`,
-            );
-          }
-          if (isPgUniqueViolation(err)) {
-            throw new ConflictError('Role conflict while activating club membership');
-          }
-          throw err;
-        }
-
-        const now = new Date();
-        const [acceptedInv] = await tx
-          .update(clubInvitations)
-          .set({
-            status: 'accepted',
-            acceptedAt: now,
-            acceptedUserId: userRow.id,
-            updatedAt: now,
-          })
-          .where(eq(clubInvitations.id, inv.id))
-          .returning();
-
-        await tx.insert(notifications).values({
-          userId: userRow.id,
-          type: 'club',
-          title: `Invitation Accepted: ${clubRow.name}`,
-          message: `You are now active as ${inv.title} (${defaultTitleForRole(intendedRole)}) for ${clubRow.name}.`,
-          link: isClubOfficerRole(intendedRole)
-            ? '/app/club-admin/profile'
-            : '/app/core/overview',
+        return this.executeInvitationAcceptanceTx(tx, inv, {
+          authUserId: input.authUserId,
+          email: input.email,
+          name: input.name,
+          department: input.department,
+          yearOfStudy: input.yearOfStudy,
+          emailVerified: input.emailVerified,
+          isBootstrapSuperAdmin: input.isBootstrapSuperAdmin,
         });
-
-        return {
-          invitation: mapInvitationRow(acceptedInv, {clubName: clubRow.name}),
-          membership: mapMembershipRow(membershipRow, {
-            clubName: clubRow.name,
-            userName: userRow.displayName,
-            userEmail: userRow.email,
-          }),
-          user: mapUserRow(userRow),
-        };
       },
       {globalRole: 'invitation_activator'},
     );
 
     publicReadCache.invalidateClubs();
     return result;
+  }
+
+  async acceptInvitationById(input: {
+    invitationId: string;
+    userId: string;
+    email: string;
+    name?: string;
+    department?: string;
+    yearOfStudy?: string;
+    emailVerified: boolean;
+    isBootstrapSuperAdmin: boolean;
+  }): Promise<{
+    invitation: ClubInvitation;
+    membership: ClubMembership;
+    user: UserAccount;
+  }> {
+    if (!isUuid(input.invitationId)) {
+      throw new NotFoundError('Invitation not found');
+    }
+    if (!input.emailVerified && !input.isBootstrapSuperAdmin) {
+      throw new ForbiddenError('Verify your institutional email before accepting this invitation');
+    }
+
+    const result = await withRlsTransaction(
+      'invitations.acceptById',
+      async (tx) => {
+        const lockedInvites = await tx
+          .select()
+          .from(clubInvitations)
+          .where(eq(clubInvitations.id, input.invitationId))
+          .for('update')
+          .limit(1);
+
+        const inv = lockedInvites[0];
+        if (!inv) {
+          throw new NotFoundError('Invitation not found');
+        }
+
+        return this.executeInvitationAcceptanceTx(tx, inv, {
+          userId: input.userId,
+          email: input.email,
+          name: input.name,
+          department: input.department,
+          yearOfStudy: input.yearOfStudy,
+          emailVerified: input.emailVerified,
+          isBootstrapSuperAdmin: input.isBootstrapSuperAdmin,
+        });
+      },
+      {globalRole: 'invitation_activator'},
+    );
+
+    publicReadCache.invalidateClubs();
+    return result;
+  }
+
+  async declineInvitationById(input: {
+    invitationId: string;
+    userId: string;
+    email: string;
+    userName: string;
+  }): Promise<ClubInvitation> {
+    if (!isUuid(input.invitationId)) {
+      throw new NotFoundError('Invitation not found');
+    }
+    const normalizedEmail = input.email.trim().toLowerCase();
+
+    return withRlsTransaction(
+      'invitations.declineById',
+      async (tx) => {
+        const lockedInvites = await tx
+          .select()
+          .from(clubInvitations)
+          .where(eq(clubInvitations.id, input.invitationId))
+          .for('update')
+          .limit(1);
+
+        const inv = lockedInvites[0];
+        if (!inv) throw new NotFoundError('Invitation not found');
+
+        if (inv.normalizedEmail !== normalizedEmail) {
+          throw new ForbiddenError('You can only decline invitations addressed to your account');
+        }
+        if (inv.status === 'accepted') {
+          throw new ConflictError('Accepted invitations cannot be declined');
+        }
+        if (inv.status === 'revoked') {
+          throw new BusinessRuleError('INVITATION_REVOKED', 'This invitation has been revoked');
+        }
+        if (inv.status === 'declined') {
+          return mapInvitationRow(inv);
+        }
+        if (inv.expiresAt.getTime() <= Date.now() || inv.status === 'expired') {
+          await tx
+            .update(clubInvitations)
+            .set({status: 'expired', updatedAt: new Date()})
+            .where(eq(clubInvitations.id, inv.id));
+          throw new BusinessRuleError('INVITATION_EXPIRED', 'This invitation has already expired');
+        }
+
+        const [clubRow] = await tx.select().from(clubs).where(eq(clubs.id, inv.clubId)).limit(1);
+        const now = new Date();
+        const [declined] = await tx
+          .update(clubInvitations)
+          .set({
+            status: 'declined',
+            declinedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(clubInvitations.id, inv.id))
+          .returning();
+
+        if (inv.inviterUserId && inv.inviterUserId !== input.userId) {
+          await tx.insert(notifications).values({
+            userId: inv.inviterUserId,
+            type: 'invitation',
+            title: `Invitation Declined · ${clubRow?.name || 'Club'}`,
+            message: `${input.userName} declined the ${CLUB_ROLE_LABELS[inv.intendedRole as ClubRole] || inv.intendedRole} invitation.`,
+            link: '/app/club-admin/team',
+            dedupeKey: `invite-declined:${inv.id}:${inv.inviterUserId}`,
+          });
+        }
+
+        return mapInvitationRow(declined, {
+          clubName: clubRow?.name,
+          clubLogoUrl: clubRow?.logoUrl,
+        });
+      },
+      {globalRole: 'invitation_activator'},
+    );
   }
 }

@@ -1,6 +1,10 @@
 import type {
   AdminAnalyticsResponse,
   AdminDashboardStats,
+  AnnouncementAudiencePreview,
+  AnnouncementAudienceType,
+  AnnouncementItem,
+  AnnouncementPriority,
   AttendanceRecord,
   AttendanceSummary,
   AuditLogEntry,
@@ -26,8 +30,10 @@ import type {
   FormField,
   HallOfFameEntry,
   NotificationItem,
+  NotificationPreferences,
   PaginatedResult,
   PaginationMeta,
+  PushSubscriptionStatus,
   Registration,
   RegistrationForm,
   SystemSettings,
@@ -69,11 +75,26 @@ export interface ClientDataAdapter {
     input: Partial<{name: string; department: string; yearOfStudy: string}>,
   ): Promise<UserAccount>;
 
+  // Student Invitation Centre
+  listMyInvitations(): Promise<ClubInvitation[]>;
+  acceptMyInvitation(invitationId: string): Promise<{
+    invitation: ClubInvitation;
+    membership: ClubMembership;
+    user: UserAccount;
+  }>;
+  declineMyInvitation(invitationId: string): Promise<ClubInvitation>;
+
   // Clubs & Follows
-  listClubs(params?: {search?: string; category?: string; sortBy?: string}): Promise<Club[]>;
+  listClubs(params?: {
+    search?: string;
+    category?: string;
+    clubType?: Club['clubType'];
+    sortBy?: string;
+  }): Promise<Club[]>;
   listClubsPaginated(params?: {
     search?: string;
     category?: string;
+    clubType?: Club['clubType'];
     sortBy?: string;
     page?: number;
     pageSize?: number;
@@ -83,11 +104,14 @@ export interface ClientDataAdapter {
   createClub(input: {
     name: string;
     slug?: string;
+    clubType?: Club['clubType'];
     category: Club['category'];
     tagline: string;
     description: string;
     meetingSchedule: string;
     contactEmail: string;
+    websiteUrl?: string;
+    linkedinUrl?: string;
     instagramUrl?: string;
     foundedYear?: number;
     status?: ClubStatus;
@@ -126,6 +150,7 @@ export interface ClientDataAdapter {
       email: string;
       role: 'president' | 'vice_president';
       title?: string;
+      personalMessage?: string;
       replaceExisting?: boolean;
       sendInvitation?: boolean;
     },
@@ -142,6 +167,7 @@ export interface ClientDataAdapter {
       email: string;
       role: ClubRole;
       title?: string;
+      personalMessage?: string;
       permissions: CoreMemberPermission[];
       replaceExisting?: boolean;
     },
@@ -327,10 +353,73 @@ export interface ClientDataAdapter {
     },
   ): Promise<FinanceEntry>;
 
-  // Notifications
+  // Announcements & 24-Hour Expiry
+  previewAnnouncementAudience(input: {
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+  }): Promise<AnnouncementAudiencePreview>;
+  createAnnouncement(input: {
+    title: string;
+    body: string;
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+    priority: AnnouncementPriority;
+    isPinned: boolean;
+    publishNow: boolean;
+  }): Promise<AnnouncementItem>;
+  updateAnnouncement(
+    announcementId: string,
+    updates: {
+      title?: string;
+      body?: string;
+      priority?: AnnouncementPriority;
+      isPinned?: boolean;
+      notifyStudents?: boolean;
+    },
+  ): Promise<AnnouncementItem>;
+  publishAnnouncement(announcementId: string): Promise<AnnouncementItem>;
+  unpublishAnnouncement(announcementId: string): Promise<AnnouncementItem>;
+  archiveAnnouncement(announcementId: string): Promise<AnnouncementItem>;
+  deleteAnnouncement(announcementId: string, reason?: string): Promise<AnnouncementItem>;
+  listManagedAnnouncements(params?: {
+    clubId?: string;
+    eventId?: string;
+  }): Promise<AnnouncementItem[]>;
+  listStudentAnnouncementsFeed(params?: {
+    filter?: 'all' | 'unread' | 'all_students' | 'event_registrants';
+    eventId?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{items: AnnouncementItem[]; nextCursor: string | null; unreadCount: number}>;
+  getStudentAnnouncementDetail(announcementId: string): Promise<AnnouncementItem>;
+  markAnnouncementRead(announcementId: string): Promise<{read: boolean}>;
+  toggleInstitutionAnnouncementPermission(
+    clubId: string,
+    membershipId: string,
+    grant: boolean,
+  ): Promise<ClubMembership>;
+
+  // Notifications, Preferences & PWA Web Push
   listNotifications(): Promise<NotificationItem[]>;
   markNotificationRead(notificationId: string): Promise<NotificationItem>;
   markAllNotificationsRead(): Promise<void>;
+  getNotificationPreferences(): Promise<NotificationPreferences>;
+  updateNotificationPreferences(
+    updates: Partial<
+      Pick<
+        NotificationPreferences,
+        'inAppAnnouncements' | 'inAppInvitations' | 'pushAnnouncements' | 'pushInvitations'
+      >
+    >,
+  ): Promise<NotificationPreferences>;
+  getPushSubscriptionStatus(): Promise<PushSubscriptionStatus>;
+  subscribePush(input: {
+    endpoint: string;
+    keys: {p256dh: string; auth: string};
+  }): Promise<{subscribed: boolean}>;
+  unsubscribePush(endpoint?: string): Promise<{unsubscribed: boolean}>;
 
   // Super Admin
   getAdminDashboard(): Promise<AdminDashboardStats>;

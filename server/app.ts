@@ -1,6 +1,6 @@
 import compression from 'compression';
 import cors from 'cors';
-import express, {type Express, Router} from 'express';
+import express, {type Express, type NextFunction, type Request, type Response, Router} from 'express';
 import helmet from 'helmet';
 import type {DataAdapter} from './adapters/DataAdapter.ts';
 import {demoDataAdapter} from './adapters/DemoDataAdapter.ts';
@@ -11,6 +11,7 @@ import {errorHandler} from './middleware/errorHandler.ts';
 import {mutationRateLimiter} from './middleware/rateLimiter.ts';
 import {requestLogger} from './middleware/requestLogger.ts';
 import {createAdminRoutes} from './modules/admin/admin.routes.ts';
+import {createAnnouncementsRoutes} from './modules/announcements/announcements.module.ts';
 import {createAttendanceRoutes} from './modules/attendance/attendance.routes.ts';
 import {createAuthRoutes} from './modules/auth/auth.routes.ts';
 import {createClubsRoutes} from './modules/clubs/clubs.routes.ts';
@@ -26,8 +27,9 @@ import {createReportsRoutes} from './modules/reports/reports.routes.ts';
 import {createTicketsRoutes} from './modules/tickets/tickets.routes.ts';
 import {createUsersRoutes} from './modules/users/users.routes.ts';
 import {sendError, sendSuccess} from './shared/responses/apiResponse.ts';
+import {startBackgroundMaintenanceWorkers} from './workers/notificationOutboxWorker.ts';
 
-function isCacheablePublicRead(req: express.Request): boolean {
+function isCacheablePublicRead(req: Request): boolean {
   if (req.method !== 'GET') return false;
   if (req.headers.authorization) return false;
   const p = req.path;
@@ -38,6 +40,32 @@ function isCacheablePublicRead(req: express.Request): boolean {
   if (/^\/events\/[^/]+$/.test(p)) return true;
   if (/^\/events\/[^/]+\/form$/.test(p)) return true;
   return false;
+}
+
+function diagnosticErrorLogger(
+  err: unknown,
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+): void {
+  const anyErr = err as {
+    message?: string;
+    code?: string;
+    detail?: string;
+    constraint?: string;
+    cause?: {message?: string; code?: string; detail?: string; constraint?: string};
+  };
+  const pgErr = anyErr?.cause ?? anyErr;
+  console.error('[API Error Diagnostics]', {
+    method: req.method,
+    path: req.originalUrl,
+    message: anyErr?.message,
+    pgMessage: pgErr?.message,
+    code: pgErr?.code ?? anyErr?.code,
+    detail: pgErr?.detail,
+    constraint: pgErr?.constraint,
+  });
+  next(err);
 }
 
 export function createApp(adapter: DataAdapter = demoDataAdapter): Express {
@@ -80,6 +108,10 @@ export function createApp(adapter: DataAdapter = demoDataAdapter): Express {
   const apiRouter = Router();
   const persistenceMode = adapter.getPersistenceMode();
 
+  if (persistenceMode === 'postgres' && process.env.NODE_ENV !== 'test') {
+    startBackgroundMaintenanceWorkers(adapter);
+  }
+
   apiRouter.use((req, res, next) => {
     if (isCacheablePublicRead(req)) {
       res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
@@ -95,7 +127,8 @@ export function createApp(adapter: DataAdapter = demoDataAdapter): Express {
       service: 'campusverse-api',
       phase: 'phase-5',
       mode: persistenceMode === 'in_memory_demo' ? 'demo' : 'production',
-      persistence: persistenceMode === 'postgres' ? 'postgresql-drizzle-rls' : 'in-memory-demo-adapter',
+      persistence:
+        persistenceMode === 'postgres' ? 'postgresql-drizzle-rls' : 'in-memory-demo-adapter',
       timestamp: new Date().toISOString(),
     });
   });
@@ -137,6 +170,7 @@ export function createApp(adapter: DataAdapter = demoDataAdapter): Express {
   apiRouter.use(createAttendanceRoutes(adapter));
   apiRouter.use(createReportsRoutes(adapter));
   apiRouter.use(createFinanceRoutes(adapter));
+  apiRouter.use(createAnnouncementsRoutes(adapter));
   apiRouter.use(createNotificationsRoutes(adapter));
   apiRouter.use(createAdminRoutes(adapter));
 
@@ -145,6 +179,7 @@ export function createApp(adapter: DataAdapter = demoDataAdapter): Express {
   });
 
   app.use(API_PREFIX, apiRouter);
+  app.use(diagnosticErrorLogger);
   app.use(errorHandler);
 
   return app;

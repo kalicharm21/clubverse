@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {useMutation, useQuery} from '@tanstack/react-query';
 import {AlertCircle, ArrowLeft, CheckCircle2, MailCheck, ShieldCheck} from 'lucide-react';
 import {Link, useNavigate, useSearchParams} from 'react-router-dom';
@@ -37,6 +37,11 @@ export const AcceptInvitePage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [acceptedClubName, setAcceptedClubName] = useState<string | null>(null);
+
+  useEffect(() => {
+    setErrorMsg(null);
+    setAcceptedClubName(null);
+  }, [token, mode]);
 
   const {
     data: preview,
@@ -81,9 +86,10 @@ export const AcceptInvitePage: React.FC = () => {
 
   const handleAuthAndAccept = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!preview) return;
+    if (!preview || preview.invitation.status !== 'pending') return;
     setErrorMsg(null);
     const invitedEmail = preview.invitation.inviteeEmail;
+
     try {
       if (mode === 'signin' || preview.hasExistingAccount) {
         await loginWithCredentials(invitedEmail, password);
@@ -124,14 +130,23 @@ export const AcceptInvitePage: React.FC = () => {
               Missing Invitation Token
             </h1>
             <p className="mt-2 text-sm text-slate-600">
-              Open the full invitation link sent to your institutional email inbox.
+              Open the full invitation link sent to your institutional email inbox, or check your
+              Invitations tab inside CampusVerse.
             </p>
-            <Link
-              to="/login"
-              className="mt-6 inline-flex items-center rounded-lg bg-violet-700 px-4 py-2 text-xs font-medium text-white hover:bg-violet-800"
-            >
-              Return to Sign In
-            </Link>
+            <div className="mt-6 flex items-center justify-center gap-3">
+              <Link
+                to="/app/student/invitations"
+                className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50"
+              >
+                Open Invitations Tab
+              </Link>
+              <Link
+                to="/login"
+                className="inline-flex items-center rounded-lg bg-violet-700 px-4 py-2 text-xs font-medium text-white hover:bg-violet-800"
+              >
+                Return to Sign In
+              </Link>
+            </div>
           </Card>
         </div>
       </div>
@@ -185,7 +200,7 @@ export const AcceptInvitePage: React.FC = () => {
           <Card className="p-6 sm:p-8 space-y-6">
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-5">
               <div>
-                <p className="text-xs font-medium text-violet-700">Club Leadership Invitation</p>
+                <p className="text-xs font-medium text-violet-700">Club Invitation</p>
                 <h1 className="mt-1 font-display text-2xl font-bold text-slate-900">
                   Join {preview.clubName}
                 </h1>
@@ -245,6 +260,7 @@ export const AcceptInvitePage: React.FC = () => {
                     </p>
                   )}
                   <Button
+                    type="button"
                     className="w-full"
                     loading={acceptMutation.isPending}
                     onClick={() => acceptMutation.mutate()}

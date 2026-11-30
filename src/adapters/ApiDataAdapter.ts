@@ -2,6 +2,10 @@ import {API_PREFIX} from '../../shared/constants/permissions.ts';
 import type {
   AdminAnalyticsResponse,
   AdminDashboardStats,
+  AnnouncementAudiencePreview,
+  AnnouncementAudienceType,
+  AnnouncementItem,
+  AnnouncementPriority,
   ApiResponse,
   AttendanceRecord,
   AttendanceSummary,
@@ -28,8 +32,10 @@ import type {
   FormField,
   HallOfFameEntry,
   NotificationItem,
+  NotificationPreferences,
   PaginatedResult,
   PaginationMeta,
+  PushSubscriptionStatus,
   Registration,
   RegistrationForm,
   SystemSettings,
@@ -180,6 +186,31 @@ export class ApiDataAdapter implements ClientDataAdapter {
     });
   }
 
+  // --- Student Invitation Centre ---
+
+  listMyInvitations() {
+    return this.request<ClubInvitation[]>('/invitations/me');
+  }
+
+  acceptMyInvitation(invitationId: string) {
+    return this.request<{
+      invitation: ClubInvitation;
+      membership: ClubMembership;
+      user: UserAccount;
+    }>(`/invitations/${encodeURIComponent(invitationId)}/accept`, {
+      method: 'POST',
+    });
+  }
+
+  declineMyInvitation(invitationId: string) {
+    return this.request<ClubInvitation>(
+      `/invitations/${encodeURIComponent(invitationId)}/decline`,
+      {method: 'POST'},
+    );
+  }
+
+  // --- Clubs & Memberships ---
+
   listClubs(params?: {search?: string; category?: string; sortBy?: string}) {
     const qs = new URLSearchParams();
     if (params?.search) qs.set('search', params.search);
@@ -312,6 +343,7 @@ export class ApiDataAdapter implements ClientDataAdapter {
       email: string;
       role: 'president' | 'vice_president';
       title?: string;
+      personalMessage?: string;
       replaceExisting?: boolean;
       sendInvitation?: boolean;
     },
@@ -337,6 +369,7 @@ export class ApiDataAdapter implements ClientDataAdapter {
       email: string;
       role: ClubRole;
       title?: string;
+      personalMessage?: string;
       permissions: CoreMemberPermission[];
       replaceExisting?: boolean;
     },
@@ -730,6 +763,141 @@ export class ApiDataAdapter implements ClientDataAdapter {
     });
   }
 
+  // --- Announcements, 24-Hour Expiry & Audience Preview ---
+
+  previewAnnouncementAudience(input: {
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+  }) {
+    return this.request<AnnouncementAudiencePreview>('/announcements/preview-audience', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  createAnnouncement(input: {
+    title: string;
+    body: string;
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+    priority: AnnouncementPriority;
+    isPinned: boolean;
+    publishNow: boolean;
+  }) {
+    return this.request<AnnouncementItem>('/announcements', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateAnnouncement(
+    announcementId: string,
+    updates: {
+      title?: string;
+      body?: string;
+      priority?: AnnouncementPriority;
+      isPinned?: boolean;
+      notifyStudents?: boolean;
+    },
+  ) {
+    return this.request<AnnouncementItem>(
+      `/announcements/${encodeURIComponent(announcementId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      },
+    );
+  }
+
+  publishAnnouncement(announcementId: string) {
+    return this.request<AnnouncementItem>(
+      `/announcements/${encodeURIComponent(announcementId)}/publish`,
+      {method: 'POST'},
+    );
+  }
+
+  unpublishAnnouncement(announcementId: string) {
+    return this.request<AnnouncementItem>(
+      `/announcements/${encodeURIComponent(announcementId)}/unpublish`,
+      {method: 'POST'},
+    );
+  }
+
+  archiveAnnouncement(announcementId: string) {
+    return this.request<AnnouncementItem>(
+      `/announcements/${encodeURIComponent(announcementId)}/archive`,
+      {method: 'POST'},
+    );
+  }
+
+  deleteAnnouncement(announcementId: string, reason?: string) {
+    return this.request<AnnouncementItem>(
+      `/announcements/${encodeURIComponent(announcementId)}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({reason}),
+      },
+    );
+  }
+
+  listManagedAnnouncements(params?: {clubId?: string; eventId?: string}) {
+    const qs = new URLSearchParams();
+    if (params?.clubId) qs.set('clubId', params.clubId);
+    if (params?.eventId) qs.set('eventId', params.eventId);
+    const query = qs.toString();
+    return this.request<AnnouncementItem[]>(`/announcements/manage${query ? `?${query}` : ''}`);
+  }
+
+  listStudentAnnouncementsFeed(params?: {
+    filter?: 'all' | 'unread' | 'all_students' | 'event_registrants';
+    eventId?: string;
+    cursor?: string;
+    limit?: number;
+  }) {
+    const qs = new URLSearchParams();
+    if (params?.filter) qs.set('filter', params.filter);
+    if (params?.eventId) qs.set('eventId', params.eventId);
+    if (params?.cursor) qs.set('cursor', params.cursor);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const query = qs.toString();
+    return this.request<{
+      items: AnnouncementItem[];
+      nextCursor: string | null;
+      unreadCount: number;
+    }>(`/announcements${query ? `?${query}` : ''}`);
+  }
+
+  getStudentAnnouncementDetail(announcementId: string) {
+    return this.request<AnnouncementItem>(
+      `/announcements/${encodeURIComponent(announcementId)}`,
+    );
+  }
+
+  markAnnouncementRead(announcementId: string) {
+    return this.request<{read: boolean}>(
+      `/announcements/${encodeURIComponent(announcementId)}/read`,
+      {method: 'POST'},
+    );
+  }
+
+  toggleInstitutionAnnouncementPermission(
+    clubId: string,
+    membershipId: string,
+    grant: boolean,
+  ) {
+    return this.request<ClubMembership>(
+      `/admin/clubs/${encodeURIComponent(clubId)}/members/${encodeURIComponent(membershipId)}/institution-publishing`,
+      {
+        method: 'POST',
+        body: JSON.stringify({grant}),
+      },
+    );
+  }
+
+  // --- Notifications, Preferences & PWA Web Push ---
+
   listNotifications() {
     return this.request<NotificationItem[]>('/notifications');
   }
@@ -744,6 +912,44 @@ export class ApiDataAdapter implements ClientDataAdapter {
   markAllNotificationsRead() {
     return this.request<void>('/notifications/read-all', {method: 'POST'});
   }
+
+  getNotificationPreferences() {
+    return this.request<NotificationPreferences>('/notification-preferences');
+  }
+
+  updateNotificationPreferences(
+    updates: Partial<
+      Pick<
+        NotificationPreferences,
+        'inAppAnnouncements' | 'inAppInvitations' | 'pushAnnouncements' | 'pushInvitations'
+      >
+    >,
+  ) {
+    return this.request<NotificationPreferences>('/notification-preferences', {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  }
+
+  getPushSubscriptionStatus() {
+    return this.request<PushSubscriptionStatus>('/push/status');
+  }
+
+  subscribePush(input: {endpoint: string; keys: {p256dh: string; auth: string}}) {
+    return this.request<{subscribed: boolean}>('/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  unsubscribePush(endpoint?: string) {
+    return this.request<{unsubscribed: boolean}>('/push/unsubscribe', {
+      method: 'POST',
+      body: JSON.stringify({endpoint}),
+    });
+  }
+
+  // --- Super Admin ---
 
   getAdminDashboard() {
     return this.request<AdminDashboardStats>('/admin/dashboard');

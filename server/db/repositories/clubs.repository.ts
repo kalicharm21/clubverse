@@ -2,6 +2,7 @@ import {and, asc, eq, inArray, sql} from 'drizzle-orm';
 import {
   CORE_MEMBER_PERMISSIONS,
   MAX_CORE_SCANNERS_PER_CLUB,
+  inferClubTypeFromCategory,
   isClubOfficerRole,
   type CoreMemberPermission,
 } from '../../../shared/constants/permissions.ts';
@@ -105,6 +106,7 @@ export class ClubsRepository {
   async listClubs(filters?: {
     search?: string;
     category?: string;
+    clubType?: Club['clubType'];
     status?: ClubStatus;
     includeAllStatuses?: boolean;
     sortBy?: 'followers' | 'name' | 'events';
@@ -124,6 +126,7 @@ export class ClubsRepository {
     const filtered = baseClubs.filter((club) => {
       if (!includeAllStatuses && club.status !== 'active') return false;
       if (filters?.status && club.status !== filters.status) return false;
+      if (filters?.clubType && club.clubType !== filters.clubType) return false;
       if (filters?.category && filters.category !== 'All' && club.category !== filters.category) {
         return false;
       }
@@ -164,6 +167,7 @@ export class ClubsRepository {
   async listClubsPaginated(filters?: {
     search?: string;
     category?: string;
+    clubType?: Club['clubType'];
     status?: ClubStatus;
     includeAllStatuses?: boolean;
     sortBy?: 'followers' | 'name' | 'events';
@@ -316,11 +320,14 @@ export class ClubsRepository {
   async createClub(input: {
     name: string;
     slug?: string;
+    clubType?: Club['clubType'];
     category: Club['category'];
     tagline: string;
     description: string;
     meetingSchedule: string;
     contactEmail: string;
+    websiteUrl?: string;
+    linkedinUrl?: string;
     instagramUrl?: string;
     foundedYear?: number;
     status?: ClubStatus;
@@ -328,6 +335,7 @@ export class ClubsRepository {
   }): Promise<Club> {
     const requestedSlug = input.slug?.trim() ? slugify(input.slug) : '';
     const baseSlug = requestedSlug || slugify(input.name) || `club-${Date.now()}`;
+    const resolvedClubType = input.clubType || inferClubTypeFromCategory(input.category);
 
     const created = await withRlsTransaction('clubs.create', async (tx) => {
       if (requestedSlug) {
@@ -355,11 +363,14 @@ export class ClubsRepository {
           .values({
             name: input.name.trim(),
             slug,
+            clubType: resolvedClubType,
             category: input.category,
             tagline: input.tagline.trim(),
             description: input.description.trim(),
             meetingSchedule: input.meetingSchedule.trim(),
             contactEmail: input.contactEmail.trim(),
+            websiteUrl: input.websiteUrl?.trim() || '',
+            linkedinUrl: input.linkedinUrl?.trim() || '',
             instagramUrl: input.instagramUrl?.trim() || '',
             status: input.status || 'active',
             followerCount: 0,
@@ -393,6 +404,7 @@ export class ClubsRepository {
         if (!nextSlug) throw new ConflictError('Invalid club slug');
         setData.slug = nextSlug;
       }
+      if (updates.clubType !== undefined) setData.clubType = updates.clubType;
       if (updates.category !== undefined) setData.category = updates.category;
       if (updates.tagline !== undefined) setData.tagline = updates.tagline.trim();
       if (updates.description !== undefined) setData.description = updates.description.trim();
@@ -400,6 +412,8 @@ export class ClubsRepository {
         setData.meetingSchedule = updates.meetingSchedule.trim();
       }
       if (updates.contactEmail !== undefined) setData.contactEmail = updates.contactEmail.trim();
+      if (updates.websiteUrl !== undefined) setData.websiteUrl = updates.websiteUrl.trim();
+      if (updates.linkedinUrl !== undefined) setData.linkedinUrl = updates.linkedinUrl.trim();
       if (updates.instagramUrl !== undefined) setData.instagramUrl = updates.instagramUrl.trim();
       if (updates.logoUrl !== undefined) setData.logoUrl = updates.logoUrl;
 
@@ -934,7 +948,7 @@ export class ClubsRepository {
           );
 
         let currentRank = 1;
-        return mapped.map((item, idx) => {
+        const withOverall = mapped.map((item, idx) => {
           if (idx > 0 && item.club.followerCount < mapped[idx - 1].club.followerCount) {
             currentRank = idx + 1;
           }
@@ -942,11 +956,40 @@ export class ClubsRepository {
             (o) => o.club.followerCount === item.club.followerCount,
           ).length;
           return {
+            ...item,
             rank: currentRank,
+            tieCount,
+          };
+        });
+
+        const trackRankMap = new Map<string, {trackRank: number; trackTieCount: number}>();
+        for (const track of ['tech', 'non_tech'] as const) {
+          const trackItems = withOverall.filter((i) => i.club.clubType === track);
+          let trackRank = 1;
+          trackItems.forEach((item, idx) => {
+            if (idx > 0 && item.club.followerCount < trackItems[idx - 1].club.followerCount) {
+              trackRank = idx + 1;
+            }
+            const trackTieCount = trackItems.filter(
+              (o) => o.club.followerCount === item.club.followerCount,
+            ).length;
+            trackRankMap.set(item.club.id, {trackRank, trackTieCount});
+          });
+        }
+
+        return withOverall.map((item) => {
+          const trackMeta = trackRankMap.get(item.club.id) ?? {
+            trackRank: item.rank,
+            trackTieCount: item.tieCount,
+          };
+          return {
+            rank: item.rank,
+            trackRank: trackMeta.trackRank,
+            trackTieCount: trackMeta.trackTieCount,
             club: item.club,
             followerCount: item.club.followerCount,
             eventsHosted: eventsMap.get(item.club.id) ?? 0,
-            tieCount,
+            tieCount: item.tieCount,
           };
         });
       });

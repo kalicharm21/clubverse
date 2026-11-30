@@ -1,4 +1,4 @@
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {
@@ -15,6 +15,8 @@ import {
   Home,
   LayoutDashboard,
   LogOut,
+  MailOpen,
+  Megaphone,
   Menu,
   QrCode,
   Search,
@@ -32,6 +34,7 @@ import {
 } from '../../../shared/constants/permissions.ts';
 import {apiClient} from '../../adapters/ApiDataAdapter.ts';
 import {useAuth, type WorkspaceContextType} from '../../context/AuthContext.tsx';
+import {useToast} from '../../context/ToastContext.tsx';
 import {PWAInstallButton} from '../pwa/PWAInstallButton.tsx';
 import {ErrorBoundary} from '../ui/ErrorBoundary.tsx';
 
@@ -39,6 +42,7 @@ interface NavItem {
   label: string;
   to: string;
   icon: React.ReactNode;
+  badge?: number;
   visible?: boolean;
 }
 
@@ -60,6 +64,7 @@ export const AppShell: React.FC = () => {
     hasPermission,
     logout,
   } = useAuth();
+  const {toast} = useToast();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -69,11 +74,77 @@ export const AppShell: React.FC = () => {
   const [profileOpen, setProfileOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
 
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+  const notificationsInitializedRef = useRef(false);
+
   const {data: notifications = []} = useQuery({
     queryKey: ['notifications', user?.id],
     queryFn: () => apiClient.listNotifications(),
     enabled: Boolean(user),
+    refetchInterval: 15000,
   });
+
+  const {data: myInvitations = []} = useQuery({
+    queryKey: ['my-invitations', user?.id, user?.email],
+    queryFn: () => apiClient.listMyInvitations(),
+    enabled: Boolean(user),
+    refetchInterval: 20000,
+  });
+
+  const {data: announcementsFeed} = useQuery({
+    queryKey: ['student-announcements-unread', user?.id],
+    queryFn: () => apiClient.listStudentAnnouncementsFeed({limit: 1}),
+    enabled: Boolean(user),
+    refetchInterval: 20000,
+  });
+
+  useEffect(() => {
+    if (!user) {
+      seenNotificationIdsRef.current = new Set();
+      notificationsInitializedRef.current = false;
+      return;
+    }
+
+    const currentIds = new Set(notifications.map((n) => n.id));
+    if (!notificationsInitializedRef.current) {
+      seenNotificationIdsRef.current = currentIds;
+      notificationsInitializedRef.current = true;
+      return;
+    }
+
+    const newlyArrived = notifications.filter(
+      (n) => !n.read && !seenNotificationIdsRef.current.has(n.id),
+    );
+    seenNotificationIdsRef.current = currentIds;
+
+    if (newlyArrived.length > 0) {
+      const latest = newlyArrived[0];
+      toast.info(latest.title, latest.message);
+
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          new Notification(latest.title, {
+            body: latest.message,
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+          });
+        } catch {
+          // Ignore browsers that restrict direct Notification construction
+        }
+      }
+    }
+  }, [notifications, toast, user]);
+
+  const pendingInvitationsCount = useMemo(
+    () => myInvitations.filter((inv) => inv.status === 'pending').length,
+    [myInvitations],
+  );
+
+  const unreadAnnouncementsCount = announcementsFeed?.unreadCount ?? 0;
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -98,6 +169,18 @@ export const AppShell: React.FC = () => {
         {label: 'Hall of Fame', to: '/app/student/hall-of-fame', icon: <Award className="h-4 w-4" />},
         {label: 'Events', to: '/app/student/events', icon: <Calendar className="h-4 w-4" />},
         {label: 'My Registrations', to: '/app/student/registrations', icon: <Ticket className="h-4 w-4" />},
+        {
+          label: 'Invitations',
+          to: '/app/student/invitations',
+          icon: <MailOpen className="h-4 w-4" />,
+          badge: pendingInvitationsCount,
+        },
+        {
+          label: 'Announcements',
+          to: '/app/student/announcements',
+          icon: <Megaphone className="h-4 w-4" />,
+          badge: unreadAnnouncementsCount,
+        },
         {label: 'Settings', to: '/app/student/settings', icon: <Settings className="h-4 w-4" />},
       ];
     }
@@ -108,6 +191,7 @@ export const AppShell: React.FC = () => {
         {label: 'Club Profile', to: '/app/club-admin/profile', icon: <Building2 className="h-4 w-4" />},
         {label: 'Team & Permissions', to: '/app/club-admin/team', icon: <Users className="h-4 w-4" />},
         {label: 'Events', to: '/app/club-admin/events', icon: <Calendar className="h-4 w-4" />},
+        {label: 'Announcements', to: '/app/club-admin/announcements', icon: <Megaphone className="h-4 w-4" />},
         {label: 'Form Builder', to: '/app/club-admin/forms', icon: <FileSpreadsheet className="h-4 w-4" />},
         {label: 'Registrations', to: '/app/club-admin/registrations', icon: <Ticket className="h-4 w-4" />},
         {label: 'Attendance & QR', to: '/app/club-admin/attendance', icon: <QrCode className="h-4 w-4" />},
@@ -124,6 +208,14 @@ export const AppShell: React.FC = () => {
           to: '/app/core/events',
           icon: <Calendar className="h-4 w-4" />,
           visible: hasPermission('MANAGE_EVENTS'),
+        },
+        {
+          label: 'Announcements',
+          to: '/app/core/announcements',
+          icon: <Megaphone className="h-4 w-4" />,
+          visible:
+            hasPermission('PUBLISH_CLUB_ANNOUNCEMENTS') ||
+            hasPermission('PUBLISH_EVENT_ANNOUNCEMENTS'),
         },
         {
           label: 'Form Builder',
@@ -147,7 +239,8 @@ export const AppShell: React.FC = () => {
           label: 'Reports',
           to: '/app/core/reports',
           icon: <FileText className="h-4 w-4" />,
-          visible: hasPermission('SUBMIT_EVENT_REPORTS') || hasPermission('SUBMIT_FINANCE_REPORTS'),
+          visible:
+            hasPermission('SUBMIT_EVENT_REPORTS') || hasPermission('SUBMIT_FINANCE_REPORTS'),
         },
         {label: 'Profile & Role', to: '/app/core/profile', icon: <UserCog className="h-4 w-4" />},
       ].filter((item) => item.visible !== false);
@@ -160,11 +253,12 @@ export const AppShell: React.FC = () => {
       {label: 'User Directory', to: '/app/admin/users', icon: <Users className="h-4 w-4" />},
       {label: 'All Events', to: '/app/admin/events', icon: <Calendar className="h-4 w-4" />},
       {label: 'Event Reports', to: '/app/admin/reports', icon: <FileText className="h-4 w-4" />},
+      {label: 'Announcements', to: '/app/admin/announcements', icon: <Megaphone className="h-4 w-4" />},
       {label: 'Financial Oversight', to: '/app/admin/finance', icon: <DollarSign className="h-4 w-4" />},
       {label: 'Audit Logs', to: '/app/admin/audit-logs', icon: <ShieldCheck className="h-4 w-4" />},
       {label: 'System Settings', to: '/app/admin/settings', icon: <Settings className="h-4 w-4" />},
     ];
-  }, [activeContext, hasPermission]);
+  }, [activeContext, hasPermission, pendingInvitationsCount, unreadAnnouncementsCount]);
 
   const breadcrumbs = useMemo(() => {
     const parts = location.pathname
@@ -234,7 +328,10 @@ export const AppShell: React.FC = () => {
   const sidebarContent = (
     <div className="flex h-full flex-col border-r border-slate-200 bg-white">
       <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
-        <Link to="/" className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+        <Link
+          to="/"
+          className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap"
+        >
           CampusVerse
         </Link>
         <button
@@ -280,15 +377,22 @@ export const AppShell: React.FC = () => {
             to={item.to}
             onClick={() => setMobileNavOpen(false)}
             className={({isActive}) =>
-              `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+              `flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                 isActive
                   ? 'bg-violet-50 text-violet-800'
                   : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
               }`
             }
           >
-            {item.icon}
-            <span className="truncate">{item.label}</span>
+            <span className="flex min-w-0 items-center gap-3">
+              {item.icon}
+              <span className="truncate">{item.label}</span>
+            </span>
+            {typeof item.badge === 'number' && item.badge > 0 && (
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-violet-700 px-1.5 font-mono text-[11px] font-semibold text-white tabular-nums">
+                {item.badge > 99 ? '99+' : item.badge}
+              </span>
+            )}
           </NavLink>
         ))}
       </nav>
@@ -309,10 +413,8 @@ export const AppShell: React.FC = () => {
 
   return (
     <div className="flex min-h-screen bg-slate-50/70">
-      {/* Desktop sidebar */}
       <aside className="hidden w-64 shrink-0 lg:block">{sidebarContent}</aside>
 
-      {/* Mobile navigation drawer */}
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
@@ -324,7 +426,6 @@ export const AppShell: React.FC = () => {
         </div>
       )}
 
-      {/* Main viewport */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
@@ -337,7 +438,10 @@ export const AppShell: React.FC = () => {
               <Menu className="h-4 w-4" />
             </button>
 
-            <nav aria-label="Breadcrumb" className="hidden sm:flex items-center gap-1.5 text-xs text-slate-500 min-w-0">
+            <nav
+              aria-label="Breadcrumb"
+              className="hidden sm:flex items-center gap-1.5 text-xs text-slate-500 min-w-0"
+            >
               <span className="font-medium text-slate-700 whitespace-nowrap">CampusVerse</span>
               {breadcrumbs.map((crumb, index) => (
                 <React.Fragment key={index}>
@@ -404,7 +508,7 @@ export const AppShell: React.FC = () => {
                 <Bell className="h-4 w-4" />
                 {unreadCount > 0 && (
                   <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-violet-700 px-1 text-[10px] font-semibold text-white tabular-nums">
-                    {unreadCount}
+                    {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
               </button>
@@ -412,7 +516,9 @@ export const AppShell: React.FC = () => {
               {notifOpen && (
                 <div className="absolute right-0 mt-2 w-80 rounded-xl border border-slate-200 bg-white p-4 shadow-xl z-40">
                   <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                    <span className="text-sm font-semibold text-slate-900">Notifications</span>
+                    <span className="text-sm font-semibold text-slate-900">
+                      Notifications{unreadCount > 0 ? ` (${unreadCount})` : ''}
+                    </span>
                     {unreadCount > 0 && (
                       <button
                         type="button"
@@ -437,7 +543,9 @@ export const AppShell: React.FC = () => {
                             if (n.link) navigate(n.link);
                           }}
                           className={`w-full rounded-lg p-2.5 text-left transition-colors ${
-                            n.read ? 'bg-white hover:bg-slate-50' : 'bg-violet-50/60 hover:bg-violet-50'
+                            n.read
+                              ? 'bg-white hover:bg-slate-50'
+                              : 'bg-violet-50/60 hover:bg-violet-50'
                           }`}
                         >
                           <p className="text-xs font-semibold text-slate-900">{n.title}</p>

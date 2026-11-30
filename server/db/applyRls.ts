@@ -77,6 +77,11 @@ async function applyRlsAndRole() {
         public.finance_line_items,
         public.finance_entries,
         public.notifications,
+        public.announcements,
+        public.announcement_read_receipts,
+        public.notification_outbox,
+        public.notification_preferences,
+        public.push_subscriptions,
         public.system_settings,
         public.hall_of_fame_snapshots,
         public.auth_sessions

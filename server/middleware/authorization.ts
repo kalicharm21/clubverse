@@ -99,6 +99,12 @@ export function requireClubPermission(
   };
 }
 
+const eventClubCache = new Map<
+  string,
+  {event: NonNullable<Request['resolvedEvent']>; expiresAt: number}
+>();
+const EVENT_CLUB_TTL_MS = 10 * 60_000;
+
 export function requireEventPermission(
   adapter: DataAdapter,
   requiredPermission: CoreMemberPermission,
@@ -110,11 +116,26 @@ export function requireEventPermission(
         return next(new UnauthorizedError('Sign in is required'));
       }
       const eventId = req.params[eventIdParam];
-      const event = req.resolvedEvent || (await adapter.getEventById(eventId));
+      const now = Date.now();
+      const useCache = adapter.getPersistenceMode() === 'postgres';
+      const cached = useCache ? eventClubCache.get(eventId) : undefined;
+
+      let event = req.resolvedEvent || (cached && cached.expiresAt > now ? cached.event : undefined);
       if (!event) {
-        return next(new NotFoundError('Event not found'));
+        const fetched = await adapter.getEventById(eventId);
+        if (!fetched) {
+          return next(new NotFoundError('Event not found'));
+        }
+        event = fetched;
+        if (useCache) {
+          eventClubCache.set(eventId, {
+            event,
+            expiresAt: now + EVENT_CLUB_TTL_MS,
+          });
+        }
       }
       req.resolvedEvent = event;
+
       if (!hasClubPermission(req, event.clubId, requiredPermission)) {
         return next(
           new ForbiddenError(

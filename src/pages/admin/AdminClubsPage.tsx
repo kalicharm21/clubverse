@@ -4,7 +4,9 @@ import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {
   Building2,
   Edit3,
+  Globe,
   Instagram,
+  Linkedin,
   MailPlus,
   RefreshCw,
   Search,
@@ -19,6 +21,8 @@ import {z} from 'zod';
 import {
   CLUB_CATEGORIES,
   CLUB_ROLE_LABELS,
+  CLUB_TYPES,
+  CLUB_TYPE_LABELS,
   CORE_MEMBER_PERMISSIONS,
   PERMISSION_LABELS,
   type CoreMemberPermission,
@@ -94,7 +98,14 @@ export const AdminClubsPage: React.FC = () => {
     formState: {errors, isSubmitting},
   } = useForm<CreateClubValues>({
     resolver: zodResolver(createClubSchema),
-    defaultValues: {category: 'Technology', foundedYear: new Date().getFullYear()},
+    defaultValues: {
+      clubType: 'tech',
+      category: 'Technology',
+      foundedYear: new Date().getFullYear(),
+      websiteUrl: '',
+      linkedinUrl: '',
+      instagramUrl: '',
+    },
   });
 
   const {
@@ -107,11 +118,14 @@ export const AdminClubsPage: React.FC = () => {
       ? {
           name: editingClub.name,
           slug: editingClub.slug,
+          clubType: editingClub.clubType,
           category: editingClub.category,
           tagline: editingClub.tagline,
           description: editingClub.description,
           meetingSchedule: editingClub.meetingSchedule,
           contactEmail: editingClub.contactEmail,
+          websiteUrl: editingClub.websiteUrl || '',
+          linkedinUrl: editingClub.linkedinUrl || '',
           instagramUrl: editingClub.instagramUrl || '',
         }
       : undefined,
@@ -319,7 +333,8 @@ export const AdminClubsPage: React.FC = () => {
     return (
       c.name.toLowerCase().includes(q) ||
       c.slug.toLowerCase().includes(q) ||
-      c.category.toLowerCase().includes(q)
+      c.category.toLowerCase().includes(q) ||
+      CLUB_TYPE_LABELS[c.clubType].toLowerCase().includes(q)
     );
   });
 
@@ -334,8 +349,8 @@ export const AdminClubsPage: React.FC = () => {
             Club Directory &amp; Charter Administration
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Register clubs with unique slugs, assign Presidents &amp; Vice Presidents, and govern
-            active/inactive/suspended status.
+            Register Tech and Non-Tech clubs with official social links, assign Presidents &amp;
+            Vice Presidents, and govern club status.
           </p>
         </div>
 
@@ -351,7 +366,7 @@ export const AdminClubsPage: React.FC = () => {
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search clubs by name, slug, or category..."
+          placeholder="Search clubs by name, track, slug, or category..."
           className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900"
         />
       </div>
@@ -380,16 +395,45 @@ export const AdminClubsPage: React.FC = () => {
                       <div className="flex items-center gap-3">
                         <ClubLogo name={club.name} logoUrl={club.logoUrl} size="sm" />
                         <div>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedClub(club)}
-                            className="font-semibold text-slate-900 hover:text-violet-700 text-left"
-                          >
-                            {club.name}
-                          </button>
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedClub(club)}
+                              className="font-semibold text-slate-900 hover:text-violet-700 text-left"
+                            >
+                              {club.name}
+                            </button>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                club.clubType === 'tech'
+                                  ? 'bg-indigo-50 text-indigo-700'
+                                  : 'bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {CLUB_TYPE_LABELS[club.clubType]}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                             <span className="font-mono">{club.slug}</span>
                             <span>· {club.category}</span>
+                            {club.websiteUrl && (
+                              <SafeExternalLink
+                                href={club.websiteUrl}
+                                className="inline-flex items-center gap-1 font-medium text-slate-700 hover:underline"
+                              >
+                                <Globe className="h-3 w-3" />
+                                Website
+                              </SafeExternalLink>
+                            )}
+                            {club.linkedinUrl && (
+                              <SafeExternalLink
+                                href={club.linkedinUrl}
+                                className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline"
+                              >
+                                <Linkedin className="h-3 w-3" />
+                                LinkedIn
+                              </SafeExternalLink>
+                            )}
                             {club.instagramUrl && (
                               <SafeExternalLink
                                 href={club.instagramUrl}
@@ -489,7 +533,7 @@ export const AdminClubsPage: React.FC = () => {
         title={selectedClub?.name || 'Club Details'}
         subtitle={
           selectedClub
-            ? `${selectedClub.category} · /${selectedClub.slug} · Founded ${selectedClub.foundedYear}`
+            ? `${CLUB_TYPE_LABELS[selectedClub.clubType]} · ${selectedClub.category} · /${selectedClub.slug} · Founded ${selectedClub.foundedYear}`
             : ''
         }
       >
@@ -500,6 +544,37 @@ export const AdminClubsPage: React.FC = () => {
             <p className="text-xs text-slate-500">
               Schedule: {selectedClub.meetingSchedule} · Contact: {selectedClub.contactEmail}
             </p>
+            {(selectedClub.websiteUrl || selectedClub.linkedinUrl || selectedClub.instagramUrl) && (
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
+                {selectedClub.websiteUrl && (
+                  <SafeExternalLink
+                    href={selectedClub.websiteUrl}
+                    className="inline-flex items-center gap-1 font-medium text-slate-700 hover:underline"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    Website
+                  </SafeExternalLink>
+                )}
+                {selectedClub.linkedinUrl && (
+                  <SafeExternalLink
+                    href={selectedClub.linkedinUrl}
+                    className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline"
+                  >
+                    <Linkedin className="h-3.5 w-3.5" />
+                    LinkedIn
+                  </SafeExternalLink>
+                )}
+                {selectedClub.instagramUrl && (
+                  <SafeExternalLink
+                    href={selectedClub.instagramUrl}
+                    className="inline-flex items-center gap-1 font-medium text-pink-700 hover:underline"
+                  >
+                    <Instagram className="h-3.5 w-3.5" />
+                    Instagram
+                  </SafeExternalLink>
+                )}
+              </div>
+            )}
           </div>
         )}
       </Modal>
@@ -508,7 +583,7 @@ export const AdminClubsPage: React.FC = () => {
         open={Boolean(editingClub)}
         onClose={() => setEditingClub(null)}
         title={`Edit ${editingClub?.name || 'Club'}`}
-        subtitle="Update official club charter metadata, unique slug, and contact email"
+        subtitle="Update official club charter metadata, track classification, and social links"
       >
         {editingClub && (
           <form
@@ -526,7 +601,13 @@ export const AdminClubsPage: React.FC = () => {
                 {...registerEdit('slug')}
               />
             </div>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <Select
+                label="Club Track"
+                error={editErrors.clubType?.message}
+                options={CLUB_TYPES.map((t) => ({label: CLUB_TYPE_LABELS[t], value: t}))}
+                {...registerEdit('clubType')}
+              />
               <Select
                 label="Category"
                 error={editErrors.category?.message}
@@ -556,12 +637,26 @@ export const AdminClubsPage: React.FC = () => {
               error={editErrors.meetingSchedule?.message}
               {...registerEdit('meetingSchedule')}
             />
-            <Input
-              label="Instagram Profile (URL or @handle)"
-              placeholder="https://www.instagram.com/clubhandle/"
-              error={editErrors.instagramUrl?.message}
-              {...registerEdit('instagramUrl')}
-            />
+            <div className="grid gap-4 sm:grid-cols-3">
+              <Input
+                label="Website URL (optional)"
+                placeholder="https://club.vitbhopal.ac.in"
+                error={editErrors.websiteUrl?.message}
+                {...registerEdit('websiteUrl')}
+              />
+              <Input
+                label="LinkedIn URL (optional)"
+                placeholder="https://www.linkedin.com/company/..."
+                error={editErrors.linkedinUrl?.message}
+                {...registerEdit('linkedinUrl')}
+              />
+              <Input
+                label="Instagram (URL or @handle)"
+                placeholder="https://www.instagram.com/clubhandle/"
+                error={editErrors.instagramUrl?.message}
+                {...registerEdit('instagramUrl')}
+              />
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setEditingClub(null)}>
                 Cancel
@@ -872,13 +967,21 @@ export const AdminClubsPage: React.FC = () => {
               {...register('slug')}
             />
           </div>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Select
+              label="Club Track"
+              error={errors.clubType?.message}
+              options={CLUB_TYPES.map((t) => ({label: CLUB_TYPE_LABELS[t], value: t}))}
+              {...register('clubType')}
+            />
             <Select
               label="Category"
               error={errors.category?.message}
               options={CLUB_CATEGORIES.map((c) => ({label: c, value: c}))}
               {...register('category')}
             />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
             <Input
               label="Contact Email"
               type="email"
@@ -904,12 +1007,26 @@ export const AdminClubsPage: React.FC = () => {
             error={errors.meetingSchedule?.message}
             {...register('meetingSchedule')}
           />
-          <Input
-            label="Instagram Profile (optional URL or @handle)"
-            placeholder="https://www.instagram.com/clubhandle/"
-            error={errors.instagramUrl?.message}
-            {...register('instagramUrl')}
-          />
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Input
+              label="Website URL (optional)"
+              placeholder="https://club.vitbhopal.ac.in"
+              error={errors.websiteUrl?.message}
+              {...register('websiteUrl')}
+            />
+            <Input
+              label="LinkedIn URL (optional)"
+              placeholder="https://www.linkedin.com/company/..."
+              error={errors.linkedinUrl?.message}
+              {...register('linkedinUrl')}
+            />
+            <Input
+              label="Instagram (URL or @handle)"
+              placeholder="https://www.instagram.com/clubhandle/"
+              error={errors.instagramUrl?.message}
+              {...register('instagramUrl')}
+            />
+          </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
               Cancel

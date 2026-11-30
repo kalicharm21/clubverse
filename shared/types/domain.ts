@@ -1,10 +1,15 @@
 import type {
+  AnnouncementAudienceTypeValue,
+  AnnouncementPriorityValue,
+  AnnouncementStatusValue,
   ClubCategory,
+  ClubType,
   CoreMemberPermission,
   EventCategory,
   FormFieldTypeValue,
+  InvitationStatusValue,
 } from '../constants/permissions.ts';
-export type {CoreMemberPermission, ClubCategory, EventCategory};
+export type {CoreMemberPermission, ClubCategory, ClubType, EventCategory};
 
 export type AccountStatus = 'active' | 'suspended' | 'pending_verification';
 export type ClubStatus = 'active' | 'inactive' | 'suspended' | 'pending_review';
@@ -28,7 +33,10 @@ export type EventReportStatus =
 export type FinanceEntryType = 'income' | 'expense';
 export type FormFieldType = FormFieldTypeValue;
 export type FormAnswerValue = string | boolean | number | string[];
-export type InvitationStatus = 'pending' | 'accepted' | 'expired' | 'revoked';
+export type InvitationStatus = InvitationStatusValue;
+export type AnnouncementAudienceType = AnnouncementAudienceTypeValue;
+export type AnnouncementPriority = AnnouncementPriorityValue;
+export type AnnouncementStatus = AnnouncementStatusValue;
 export type LeadershipAssignmentState =
   | 'not_assigned'
   | 'pending'
@@ -70,16 +78,21 @@ export interface ClubInvitation {
   id: string;
   clubId: string;
   clubName?: string;
+  clubLogoUrl?: string;
   inviterUserId?: string | null;
   inviterName?: string;
+  inviterRole?: string;
   inviteeEmail: string;
   intendedRole: ClubRole;
   title: string;
+  personalMessage?: string;
   permissions: CoreMemberPermission[];
   status: InvitationStatus;
   expiresAt: string;
   acceptedAt?: string | null;
+  declinedAt?: string | null;
   revokedAt?: string | null;
+  revokedBy?: string | null;
   createdAt: string;
   updatedAt: string;
   deliveryMode?: 'supabase_admin' | 'test_adapter' | 'smtp';
@@ -96,6 +109,7 @@ export interface Club {
   id: string;
   name: string;
   slug: string;
+  clubType: ClubType;
   category: ClubCategory;
   tagline: string;
   description: string;
@@ -107,6 +121,8 @@ export interface Club {
   foundedYear: number;
   meetingSchedule: string;
   contactEmail: string;
+  websiteUrl?: string;
+  linkedinUrl?: string;
   instagramUrl?: string;
   createdAt: string;
 }
@@ -119,6 +135,8 @@ export interface ClubDetail extends Club {
 
 export interface HallOfFameEntry {
   rank: number;
+  trackRank: number;
+  trackTieCount: number;
   club: Club;
   followerCount: number;
   eventsHosted: number;
@@ -418,15 +436,73 @@ export interface FinanceSummaryResponse {
   byEvent?: FinanceEventSummary[];
 }
 
+export interface AnnouncementItem {
+  id: string;
+  publisherId: string;
+  publisherName: string;
+  publisherRole: string;
+  audienceType: AnnouncementAudienceType;
+  clubId?: string | null;
+  clubName?: string | null;
+  eventId?: string | null;
+  eventTitle?: string | null;
+  title: string;
+  bodyPreview?: string;
+  bodySanitized?: string;
+  priority: AnnouncementPriority;
+  isPinned: boolean;
+  status: AnnouncementStatus;
+  publishedAt?: string | null;
+  expiresAt?: string | null;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deleteReason?: string;
+  version: number;
+  isRead?: boolean;
+  readAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AnnouncementAudiencePreview {
+  audienceType: AnnouncementAudienceType;
+  clubId?: string | null;
+  eventId?: string | null;
+  eventTitle?: string | null;
+  eligibleCount: number;
+  confirmationText: string;
+}
+
 export interface NotificationItem {
   id: string;
   userId: string;
   title: string;
   message: string;
-  category: 'event' | 'club' | 'registration' | 'admin';
+  category: 'event' | 'club' | 'registration' | 'admin' | 'announcement' | 'invitation';
   read: boolean;
   link?: string;
   createdAt: string;
+}
+
+export interface NotificationPreferences {
+  userId: string;
+  inAppAnnouncements: boolean;
+  inAppInvitations: boolean;
+  pushAnnouncements: boolean;
+  pushInvitations: boolean;
+  updatedAt: string;
+}
+
+export interface PushSubscriptionStatus {
+  supported: boolean;
+  vapidPublicKey: string | null;
+  activeDevicesCount: number;
+  devices: Array<{
+    id: string;
+    userAgent: string;
+    createdAt: string;
+    lastDeliveredAt: string | null;
+  }>;
 }
 
 export interface AuditLogEntry {
@@ -435,7 +511,17 @@ export interface AuditLogEntry {
   actorName: string;
   actorContext: string;
   action: string;
-  targetType: 'club' | 'user' | 'event' | 'report' | 'membership' | 'invitation' | 'system';
+  targetType:
+    | 'club'
+    | 'user'
+    | 'event'
+    | 'report'
+    | 'membership'
+    | 'invitation'
+    | 'announcement'
+    | 'notification_preferences'
+    | 'push_subscription'
+    | 'system';
   targetId: string;
   targetLabel: string;
   details: string;

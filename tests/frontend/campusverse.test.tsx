@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {cleanup, fireEvent, render, screen} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {AuthProvider} from '../../src/context/AuthContext.tsx';
+import {AuthProvider, useAuth, type WorkspaceContextType} from '../../src/context/AuthContext.tsx';
 import {ToastProvider} from '../../src/context/ToastContext.tsx';
 import {apiClient} from '../../src/adapters/ApiDataAdapter.ts';
+import type {AuthSessionResponse} from '../../shared/types/domain.ts';
 import {ClubRegistrationsPage} from '../../src/pages/club/ClubRegistrationsPage.tsx';
 import {ClubTeamPage} from '../../src/pages/club/ClubTeamPage.tsx';
 import {AttendancePage} from '../../src/pages/club/AttendancePage.tsx';
@@ -17,7 +18,7 @@ import {HallOfFamePage} from '../../src/pages/student/HallOfFamePage.tsx';
 import {MyRegistrationsPage} from '../../src/pages/student/MyRegistrationsPage.tsx';
 import {StudentDashboardPage} from '../../src/pages/student/StudentDashboardPage.tsx';
 import {SafeExternalLink} from '../../src/components/ui/Feedback.tsx';
-
+import {useEffect} from 'react';
 vi.mock('../../src/adapters/ApiDataAdapter.ts', async () => {
   const actual = await vi.importActual<typeof import('../../src/adapters/ApiDataAdapter.ts')>(
     '../../src/adapters/ApiDataAdapter.ts',
@@ -66,6 +67,8 @@ vi.mock('../../src/adapters/ApiDataAdapter.ts', async () => {
       getHallOfFame: vi.fn().mockResolvedValue([
         {
           rank: 1,
+          trackRank: 1,
+          trackTieCount: 1,
           followerCount: 342,
           eventsHosted: 2,
           tieCount: 1,
@@ -73,6 +76,7 @@ vi.mock('../../src/adapters/ApiDataAdapter.ts', async () => {
             id: 'club-robotics',
             name: 'Apex Robotics Lab',
             slug: 'apex-robotics-lab',
+            clubType: 'tech',
             category: 'Robotics & Hardware',
             tagline: 'Autonomous rovers and embedded firmware.',
             description: 'Robotics club',
@@ -89,6 +93,8 @@ vi.mock('../../src/adapters/ApiDataAdapter.ts', async () => {
         },
         {
           rank: 2,
+          trackRank: 1,
+          trackTieCount: 2,
           followerCount: 289,
           eventsHosted: 2,
           tieCount: 2,
@@ -96,6 +102,7 @@ vi.mock('../../src/adapters/ApiDataAdapter.ts', async () => {
             id: 'club-design',
             name: 'Atelier Design Guild',
             slug: 'atelier-design-guild',
+            clubType: 'non_tech',
             category: 'Design',
             tagline: 'Product design critiques and typography.',
             description: 'Design club',
@@ -112,6 +119,8 @@ vi.mock('../../src/adapters/ApiDataAdapter.ts', async () => {
         },
         {
           rank: 2,
+          trackRank: 1,
+          trackTieCount: 2,
           followerCount: 289,
           eventsHosted: 1,
           tieCount: 2,
@@ -119,6 +128,7 @@ vi.mock('../../src/adapters/ApiDataAdapter.ts', async () => {
             id: 'club-music',
             name: 'Resonance Acoustic Society',
             slug: 'resonance-acoustic-society',
+            clubType: 'non_tech',
             category: 'Music & Arts',
             tagline: 'Live acoustic sessions.',
             description: 'Music club',
@@ -157,14 +167,91 @@ function renderWithProviders(ui: React.ReactElement, initialEntries: string[] = 
   );
 }
 
+const ContextBootstrapper: React.FC<{
+  targetContext: WorkspaceContextType;
+  targetClubId?: string;
+}> = ({targetContext, targetClubId}) => {
+  const {isAuthenticated, switchContext} = useAuth();
+ useEffect(() => {
+  if (isAuthenticated) {
+    switchContext(targetContext, targetClubId);
+  }
+}, [isAuthenticated, switchContext, targetContext, targetClubId]);
+  return null;
+};
+
+async function renderAsAuthenticated(
+  ui: React.ReactElement,
+  options: {
+    session: AuthSessionResponse;
+    context: WorkspaceContextType;
+    clubId?: string;
+    initialEntries?: string[];
+  },
+) {
+  const loginSpy = vi.spyOn(apiClient, 'loginDemo').mockResolvedValue({
+    token: 'test-session-token',
+    session: options.session,
+  });
+
+  const queryClient = new QueryClient({
+    defaultOptions: {queries: {retry: false}},
+  });
+
+  const rendered = render(
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={options.initialEntries || ['/']}>
+            <ContextBootstrapper
+              targetContext={options.context}
+              targetClubId={options.clubId}
+            />
+            {ui}
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+
+  // Trigger session hydration via AuthContext in a clean act()
+  const {useAuth: readAuth} = await import('../../src/context/AuthContext.tsx');
+  let authRef: ReturnType<typeof readAuth> | null = null;
+  const Probe = () => {
+    authRef = readAuth();
+    return null;
+  };
+  rendered.rerender(
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={options.initialEntries || ['/']}>
+            <Probe />
+            {ui}
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() => expect(authRef).not.toBeNull());
+  await act(async () => {
+    await authRef!.loginWithPersona('test-persona');
+    authRef!.switchContext(options.context, options.clubId);
+  });
+
+  return {rendered, loginSpy};
+}
+
 describe('CampusVerse Frontend Components', () => {
   afterEach(() => {
     cleanup();
+    vi.clearAllMocks();
   });
 
-  it('renders public LandingPage with CampusVerse top bar and primary CTA', () => {
+  it('renders public LandingPage with CampusVerse top bar and primary CTA', async () => {
     renderWithProviders(<LandingPage />);
-    expect(screen.getByRole('link', {name: 'CampusVerse'})).toBeInTheDocument();
+    expect(await screen.findByRole('link', {name: 'CampusVerse'})).toBeInTheDocument();
     expect(
       screen.getByRole('heading', {
         name: /One operational system for every campus club and student event/i,
@@ -184,8 +271,7 @@ describe('CampusVerse Frontend Components', () => {
   });
 
   it('hides demo personas when PostgreSQL & Supabase Auth mode is active', async () => {
-    const {apiClient: mockedClient} = await import('../../src/adapters/ApiDataAdapter.ts');
-    vi.mocked(mockedClient.getAuthConfig).mockResolvedValueOnce({
+    vi.mocked(apiClient.getAuthConfig).mockResolvedValueOnce({
       mode: 'supabase',
       persistenceMode: 'postgres',
       demoModeEnabled: false,
@@ -200,9 +286,9 @@ describe('CampusVerse Frontend Components', () => {
 
   it('renders HallOfFamePage with top 3 clubs and tie indicators', async () => {
     renderWithProviders(<HallOfFamePage />);
-    expect(await screen.findByText('Apex Robotics Lab')).toBeInTheDocument();
-    expect(screen.getByText('Atelier Design Guild')).toBeInTheDocument();
-    expect(screen.getByText('Resonance Acoustic Society')).toBeInTheDocument();
+    expect((await screen.findAllByText('Apex Robotics Lab')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Atelier Design Guild').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Resonance Acoustic Society').length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Rank #2 \(Tied\)/)).toHaveLength(2);
   });
 });
@@ -210,12 +296,15 @@ describe('CampusVerse Frontend Components', () => {
 describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
   afterEach(() => {
     cleanup();
+    vi.clearAllMocks();
   });
 
   it('shows all clubs tied at rank #3 inside the Hall of Fame podium showcase', async () => {
-    const spy = vi.spyOn(apiClient, 'getHallOfFame').mockResolvedValue([
+    const spy = vi.spyOn(apiClient, 'getHallOfFame').mockResolvedValueOnce([
       {
         rank: 1,
+        trackRank: 1,
+        trackTieCount: 1,
         followerCount: 10,
         eventsHosted: 2,
         tieCount: 1,
@@ -223,6 +312,7 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
           id: 'c1',
           name: 'First Place Club',
           slug: 'first',
+          clubType: 'tech',
           category: 'Technology',
           tagline: 'Leader',
           description: 'Desc',
@@ -239,6 +329,8 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
       },
       {
         rank: 2,
+        trackRank: 1,
+        trackTieCount: 1,
         followerCount: 6,
         eventsHosted: 1,
         tieCount: 1,
@@ -246,6 +338,7 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
           id: 'c2',
           name: 'Second Place Club',
           slug: 'second',
+          clubType: 'non_tech',
           category: 'Design',
           tagline: 'Runner up',
           description: 'Desc',
@@ -262,6 +355,8 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
       },
       {
         rank: 3,
+        trackRank: 2,
+        trackTieCount: 2,
         followerCount: 4,
         eventsHosted: 1,
         tieCount: 2,
@@ -269,6 +364,7 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
           id: 'c3',
           name: 'Third Place Tie Alpha',
           slug: 'third-a',
+          clubType: 'non_tech',
           category: 'Music & Arts',
           tagline: 'Tied 3rd A',
           description: 'Desc',
@@ -285,6 +381,8 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
       },
       {
         rank: 3,
+        trackRank: 2,
+        trackTieCount: 2,
         followerCount: 4,
         eventsHosted: 0,
         tieCount: 2,
@@ -292,6 +390,7 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
           id: 'c4',
           name: 'Third Place Tie Beta',
           slug: 'third-b',
+          clubType: 'non_tech',
           category: 'Social Impact',
           tagline: 'Tied 3rd B',
           description: 'Desc',
@@ -310,9 +409,9 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
 
     try {
       renderWithProviders(<HallOfFamePage />);
-      expect(await screen.findByText('First Place Club')).toBeInTheDocument();
-      expect(screen.getByText('Third Place Tie Alpha')).toBeInTheDocument();
-      expect(screen.getByText('Third Place Tie Beta')).toBeInTheDocument();
+      expect((await screen.findAllByText('First Place Club')).length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Third Place Tie Alpha').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Third Place Tie Beta').length).toBeGreaterThan(0);
       expect(screen.getAllByText(/Rank #3 \(Tied\)/)).toHaveLength(2);
     } finally {
       spy.mockRestore();
@@ -320,13 +419,57 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
   });
 
   it('renders ClubTeamPage with 4-scanner quota meter and Invite Team Member modal restricted for non-President', async () => {
-    renderWithProviders(<ClubTeamPage />);
-    expect(await screen.findByText(/Core Member QR Scanner Quota/i)).toBeInTheDocument();
-    expect(screen.getByText(/0 \/ 4 slots used/i)).toBeInTheDocument();
-    const inviteButton = await screen.findByRole('button', {name: /Invite Team Member/i});
-    fireEvent.click(inviteButton);
-    expect(await screen.findByText(/Invite Club Team Member/i)).toBeInTheDocument();
-    expect(screen.getByText('Core Member (Scoped)')).toBeInTheDocument();
+    const teamSpy = vi.spyOn(apiClient, 'getClubTeam').mockResolvedValue([]);
+    const invSpy = vi.spyOn(apiClient, 'listClubInvitations').mockResolvedValue([]);
+
+    const vpSession: AuthSessionResponse = {
+      mode: 'demo',
+      user: {
+        id: 'usr-vp-1',
+        name: 'Riya Sharma',
+        email: 'riya.vp@vitbhopal.ac.in',
+        department: 'CSE',
+        yearOfStudy: 'Year 3',
+        studentId: 'STU-VP-1',
+        isSuperAdmin: false,
+        status: 'active',
+        emailVerified: true,
+        avatarInitials: 'RS',
+        createdAt: '2026-08-01T00:00:00Z',
+      },
+      memberships: [
+  {
+    id: 'mem-vp-1',
+    userId: 'usr-vp-1',
+    clubId: 'club-robotics',
+    clubName: 'Apex Robotics Lab',
+    role: 'vice_president',
+    title: 'Vice President',
+    permissions: ['VIEW_REGISTRATIONS', 'MANAGE_EVENTS'],
+    joinedAt: '2026-08-01T00:00:00Z',
+  },
+],
+      followedClubIds: [],
+    };
+
+    const {loginSpy} = await renderAsAuthenticated(<ClubTeamPage />, {
+      session: vpSession,
+      context: 'club_admin',
+      clubId: 'club-robotics',
+    });
+
+    try {
+      expect(await screen.findByText(/Core Member QR Scanner Quota/i)).toBeInTheDocument();
+      expect(screen.getByText(/0 \/ 4 slots used/i)).toBeInTheDocument();
+      const inviteButton = await screen.findByRole('button', {name: /Invite Team Member/i});
+      fireEvent.click(inviteButton);
+      expect(await screen.findByText(/Invite Club Team Member/i)).toBeInTheDocument();
+      expect(screen.getByText('Core Member (Scoped)')).toBeInTheDocument();
+    } finally {
+      loginSpy.mockRestore();
+      teamSpy.mockRestore();
+      invSpy.mockRestore();
+    }
   });
 
   it('renders AcceptInvitePage with club leadership invitation preview from query token', async () => {

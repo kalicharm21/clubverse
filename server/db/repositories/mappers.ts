@@ -1,9 +1,14 @@
 import crypto from 'crypto';
 import {
+  inferClubTypeFromCategory,
   isClubOfficerRole,
   type CoreMemberPermission,
 } from '../../../shared/constants/permissions.ts';
 import type {
+  AnnouncementAudienceType,
+  AnnouncementItem,
+  AnnouncementPriority,
+  AnnouncementStatus,
   AuditLogEntry,
   Club,
   ClubInvitation,
@@ -23,6 +28,7 @@ import type {
   FormFieldType,
   InvitationStatus,
   NotificationItem,
+  NotificationPreferences,
   Registration,
   RegistrationForm,
   RegistrationStatus,
@@ -31,6 +37,7 @@ import type {
   UserAccount,
 } from '../../../shared/types/domain.ts';
 import type {
+  announcements,
   auditLogs,
   clubInvitations,
   clubMemberships,
@@ -43,6 +50,7 @@ import type {
   financeLineItems,
   financeReports,
   formFields,
+  notificationPreferences,
   notifications,
   registrations,
   tickets,
@@ -140,10 +148,16 @@ export function mapClubRow(
   row: typeof clubs.$inferSelect,
   stats?: {memberCount?: number; upcomingEventsCount?: number},
 ): Club {
+  const clubType =
+    row.clubType === 'tech' || row.clubType === 'non_tech'
+      ? row.clubType
+      : inferClubTypeFromCategory(row.category);
+
   return {
     id: row.id,
     name: row.name,
     slug: row.slug,
+    clubType,
     category: row.category as Club['category'],
     tagline: row.tagline,
     description: row.description,
@@ -155,6 +169,8 @@ export function mapClubRow(
     foundedYear: row.foundedYear,
     meetingSchedule: row.meetingSchedule,
     contactEmail: row.contactEmail,
+    websiteUrl: row.websiteUrl || '',
+    linkedinUrl: row.linkedinUrl || '',
     instagramUrl: row.instagramUrl || '',
     createdAt: row.createdAt.toISOString(),
   };
@@ -184,7 +200,7 @@ export function mapMembershipRow(
 
 export function mapInvitationRow(
   row: typeof clubInvitations.$inferSelect,
-  extras?: {clubName?: string; inviterName?: string},
+  extras?: {clubName?: string; clubLogoUrl?: string; inviterName?: string; inviterRole?: string},
 ): ClubInvitation {
   const effectiveStatus: InvitationStatus =
     row.status === 'pending' && row.expiresAt.getTime() <= Date.now()
@@ -195,16 +211,21 @@ export function mapInvitationRow(
     id: row.id,
     clubId: row.clubId,
     clubName: extras?.clubName,
+    clubLogoUrl: extras?.clubLogoUrl,
     inviterUserId: row.inviterUserId,
     inviterName: extras?.inviterName,
+    inviterRole: extras?.inviterRole,
     inviteeEmail: row.inviteeEmail,
     intendedRole: row.intendedRole as ClubRole,
     title: row.title,
+    personalMessage: row.personalMessage || '',
     permissions: (row.permissions || []) as CoreMemberPermission[],
     status: effectiveStatus,
     expiresAt: row.expiresAt.toISOString(),
     acceptedAt: row.acceptedAt ? row.acceptedAt.toISOString() : null,
+    declinedAt: row.declinedAt ? row.declinedAt.toISOString() : null,
     revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
+    revokedBy: row.revokedBy ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     deliveryMode:
@@ -471,18 +492,81 @@ export function mapFinanceEntryRow(
   };
 }
 
+export function mapAnnouncementRow(
+  row: typeof announcements.$inferSelect,
+  extras?: {
+    clubName?: string | null;
+    eventTitle?: string | null;
+    isRead?: boolean;
+    readAt?: string | null;
+    includeFullBody?: boolean;
+  },
+): AnnouncementItem {
+  const effectiveStatus: AnnouncementStatus =
+    row.status === 'published' && row.expiresAt && row.expiresAt.getTime() <= Date.now()
+      ? 'expired'
+      : (row.status as AnnouncementStatus);
+
+  const bodyPreview =
+    row.bodySanitized.length > 220
+      ? `${row.bodySanitized.slice(0, 217).trimEnd()}...`
+      : row.bodySanitized;
+
+  return {
+    id: row.id,
+    publisherId: row.publisherId,
+    publisherName: row.publisherName,
+    publisherRole: row.publisherRole,
+    audienceType: row.audienceType as AnnouncementAudienceType,
+    clubId: row.clubId ?? null,
+    clubName: extras?.clubName ?? null,
+    eventId: row.eventId ?? null,
+    eventTitle: extras?.eventTitle ?? null,
+    title: row.title,
+    bodyPreview,
+    bodySanitized: extras?.includeFullBody === false ? undefined : row.bodySanitized,
+    priority: row.priority as AnnouncementPriority,
+    isPinned: row.isPinned,
+    status: effectiveStatus,
+    publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,
+    expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+    deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+    deletedBy: row.deletedBy ?? null,
+    deleteReason: row.deleteReason || undefined,
+    version: row.version,
+    isRead: extras?.isRead,
+    readAt: extras?.readAt ?? null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
 export function mapNotificationRow(row: typeof notifications.$inferSelect): NotificationItem {
+  const validCategories = ['event', 'club', 'registration', 'admin', 'announcement', 'invitation'];
   return {
     id: row.id,
     userId: row.userId,
     title: row.title,
     message: row.message,
-    category: (['event', 'club', 'registration', 'admin'].includes(row.type)
+    category: (validCategories.includes(row.type)
       ? row.type
       : 'event') as NotificationItem['category'],
     read: row.isRead,
     link: row.link ?? undefined,
     createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export function mapNotificationPreferencesRow(
+  row: typeof notificationPreferences.$inferSelect,
+): NotificationPreferences {
+  return {
+    userId: row.userId,
+    inAppAnnouncements: row.inAppAnnouncements,
+    inAppInvitations: row.inAppInvitations,
+    pushAnnouncements: row.pushAnnouncements,
+    pushInvitations: row.pushInvitations,
+    updatedAt: row.updatedAt.toISOString(),
   };
 }
 

@@ -1,11 +1,16 @@
 import {
-  CORE_MEMBER_PERMISSIONS,
+  DEFAULT_OFFICER_PERMISSIONS,
   MAX_CORE_SCANNERS_PER_CLUB,
+  inferClubTypeFromCategory,
   isClubOfficerRole,
 } from '../../shared/constants/permissions.ts';
 import type {
   AdminAnalyticsResponse,
   AdminDashboardStats,
+  AnnouncementAudiencePreview,
+  AnnouncementAudienceType,
+  AnnouncementItem,
+  AnnouncementPriority,
   AttendanceRecord,
   AttendanceSummary,
   AuditLogEntry,
@@ -35,7 +40,9 @@ import type {
   FormField,
   HallOfFameEntry,
   NotificationItem,
+  NotificationPreferences,
   PaginatedResult,
+  PushSubscriptionStatus,
   Registration,
   RegistrationForm,
   SystemSettings,
@@ -52,7 +59,6 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
-  ValidationError,
 } from '../shared/errors/AppError.ts';
 import {
   generateInvitationToken,
@@ -64,7 +70,7 @@ import {
   sealTicketToken,
   unsealTicketToken,
 } from '../shared/utils/crypto.ts';
-import type {DataAdapter, ResolvedAuthContext} from './DataAdapter.ts';
+import type {DataAdapter, OutboxBatchResult, ResolvedAuthContext} from './DataAdapter.ts';
 
 function slugify(value: string): string {
   return value
@@ -84,6 +90,32 @@ interface StoredTicket extends TicketRecord {
   sealedToken: string | null;
 }
 
+interface StoredPushSub {
+  id: string;
+  userId: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent: string;
+  isActive: boolean;
+  lastDeliveredAt: string | null;
+  createdAt: string;
+}
+
+interface StoredOutboxJob {
+  id: string;
+  kind: string;
+  entityId: string;
+  audienceType: AnnouncementAudienceType;
+  eventId: string | null;
+  status: 'pending' | 'processing' | 'completed' | 'cancelled';
+  cursorIndex: number;
+  processedCount: number;
+  createdAt: string;
+}
+
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
 export class DemoDataAdapter implements DataAdapter {
   private users: UserAccount[] = [];
   private clubs: Club[] = [];
@@ -99,6 +131,11 @@ export class DemoDataAdapter implements DataAdapter {
   private eventReports: EventReport[] = [];
   private financialReports: FinancialReport[] = [];
   private financeEntries: FinanceEntry[] = [];
+  private announcements: AnnouncementItem[] = [];
+  private readReceipts: Map<string, string> = new Map();
+  private preferences: Map<string, NotificationPreferences> = new Map();
+  private pushSubs: StoredPushSub[] = [];
+  private outboxJobs: StoredOutboxJob[] = [];
   private notifications: NotificationItem[] = [];
   private auditLogs: AuditLogEntry[] = [];
   private settings: SystemSettings = {
@@ -128,6 +165,11 @@ export class DemoDataAdapter implements DataAdapter {
     this.eventReports = [];
     this.financialReports = [];
     this.financeEntries = [];
+    this.announcements = [];
+    this.readReceipts.clear();
+    this.preferences.clear();
+    this.pushSubs = [];
+    this.outboxJobs = [];
     this.notifications = [];
     this.auditLogs = [];
     this.seed();
@@ -220,6 +262,7 @@ export class DemoDataAdapter implements DataAdapter {
         id: 'club-robotics',
         name: 'Apex Robotics Lab',
         slug: 'apex-robotics-lab',
+        clubType: 'tech',
         category: 'Robotics & Hardware',
         tagline: 'Autonomous rovers, embedded firmware, and combat robotics engineering.',
         description:
@@ -239,6 +282,7 @@ export class DemoDataAdapter implements DataAdapter {
         id: 'club-design',
         name: 'Atelier Design Guild',
         slug: 'atelier-design-guild',
+        clubType: 'non_tech',
         category: 'Design',
         tagline: 'Product design critiques, typography labs, and campus editorial systems.',
         description:
@@ -257,6 +301,7 @@ export class DemoDataAdapter implements DataAdapter {
         id: 'club-music',
         name: 'Resonance Acoustic Society',
         slug: 'resonance-acoustic-society',
+        clubType: 'non_tech',
         category: 'Music & Arts',
         tagline: 'Live acoustic sessions, studio production, and campus concert engineering.',
         description:
@@ -275,6 +320,7 @@ export class DemoDataAdapter implements DataAdapter {
         id: 'club-quantum',
         name: 'Quantum Computing Circle',
         slug: 'quantum-computing-circle',
+        clubType: 'tech',
         category: 'Technology',
         tagline: 'Systems algorithms, cloud architecture, and open-source engineering.',
         description:
@@ -293,6 +339,7 @@ export class DemoDataAdapter implements DataAdapter {
         id: 'club-debate',
         name: 'Civic Debate Forum',
         slug: 'civic-debate-forum',
+        clubType: 'non_tech',
         category: 'Debate & Literary',
         tagline: 'British Parliamentary debate, policy briefs, and public rhetoric.',
         description:
@@ -311,6 +358,7 @@ export class DemoDataAdapter implements DataAdapter {
         id: 'club-venture',
         name: 'Venture Foundry',
         slug: 'venture-foundry',
+        clubType: 'non_tech',
         category: 'Entrepreneurship',
         tagline: 'Student founder cohorts, product teardowns, and demo day showcases.',
         description:
@@ -329,6 +377,7 @@ export class DemoDataAdapter implements DataAdapter {
         id: 'club-green',
         name: 'GreenCampus Collective',
         slug: 'greencampus-collective',
+        clubType: 'non_tech',
         category: 'Social Impact',
         tagline: 'Campus zero-waste audits, solar microgrids, and community outreach.',
         description:
@@ -347,6 +396,7 @@ export class DemoDataAdapter implements DataAdapter {
         id: 'club-athletics',
         name: 'Trailblazers Athletics',
         slug: 'trailblazers-athletics',
+        clubType: 'non_tech',
         category: 'Sports & Athletics',
         tagline: 'Endurance running, intramural leagues, and alpine trekking.',
         description:
@@ -373,14 +423,7 @@ export class DemoDataAdapter implements DataAdapter {
         clubName: 'Apex Robotics Lab',
         role: 'president',
         title: 'Club President',
-        permissions: [
-          'MANAGE_EVENTS',
-          'MANAGE_FORMS',
-          'VIEW_REGISTRATIONS',
-          'SCAN_ATTENDANCE',
-          'SUBMIT_EVENT_REPORTS',
-          'SUBMIT_FINANCE_REPORTS',
-        ],
+        permissions: [...DEFAULT_OFFICER_PERMISSIONS],
         canScanQr: true,
         joinedAt: '2026-08-12T10:00:00.000Z',
       },
@@ -410,14 +453,7 @@ export class DemoDataAdapter implements DataAdapter {
         clubName: 'Atelier Design Guild',
         role: 'president',
         title: 'Design Director',
-        permissions: [
-          'MANAGE_EVENTS',
-          'MANAGE_FORMS',
-          'VIEW_REGISTRATIONS',
-          'SCAN_ATTENDANCE',
-          'SUBMIT_EVENT_REPORTS',
-          'SUBMIT_FINANCE_REPORTS',
-        ],
+        permissions: [...DEFAULT_OFFICER_PERMISSIONS],
         canScanQr: true,
         joinedAt: '2026-08-10T08:15:00.000Z',
       },
@@ -449,7 +485,6 @@ export class DemoDataAdapter implements DataAdapter {
       },
     ];
 
-    // Aarav follows 1 club initially so user can test following a 2nd and seeing the 3rd blocked!
     this.follows = [
       {
         id: 'fol-1',
@@ -1177,9 +1212,7 @@ export class DemoDataAdapter implements DataAdapter {
     return {...user};
   }
 
-  async recordAuthSession(): Promise<void> {
-    // No-op in in-memory sandbox
-  }
+  async recordAuthSession(): Promise<void> {}
 
   async listUsers(): Promise<UserAccount[]> {
     return [...this.users];
@@ -1417,6 +1450,7 @@ export class DemoDataAdapter implements DataAdapter {
       id: `club-${Date.now()}`,
       name: input.name,
       slug,
+      clubType: inferClubTypeFromCategory(input.category),
       category: input.category,
       tagline: input.tagline,
       description: input.description,
@@ -1525,7 +1559,7 @@ export class DemoDataAdapter implements DataAdapter {
     if (!user) throw new NotFoundError('User not found');
 
     const effectivePermissions: CoreMemberPermission[] = isClubOfficerRole(input.role)
-      ? [...CORE_MEMBER_PERMISSIONS]
+      ? [...DEFAULT_OFFICER_PERMISSIONS]
       : [...input.permissions];
 
     const existing = this.memberships.find(
@@ -1601,13 +1635,14 @@ export class DemoDataAdapter implements DataAdapter {
       }
     }
 
-    const nextPermissions: CoreMemberPermission[] = isClubOfficerRole(nextRole)
-      ? [...CORE_MEMBER_PERMISSIONS]
-      : updates.permissions !== undefined
+    const nextPermissions: CoreMemberPermission[] =
+      updates.permissions !== undefined
         ? [...updates.permissions]
-        : isClubOfficerRole(prevRole)
-          ? []
-          : [...membership.permissions];
+        : isClubOfficerRole(nextRole)
+          ? [...DEFAULT_OFFICER_PERMISSIONS]
+          : isClubOfficerRole(prevRole)
+            ? []
+            : [...membership.permissions];
 
     if (nextRole === 'core_member' && nextPermissions.includes('SCAN_ATTENDANCE')) {
       this.assertCoreScannerLimit(clubId, membershipId);
@@ -1635,6 +1670,7 @@ export class DemoDataAdapter implements DataAdapter {
     email: string;
     role: 'president' | 'vice_president';
     title?: string;
+    personalMessage?: string;
     replaceExisting?: boolean;
     sendInvitation?: boolean;
     actorUserId: string;
@@ -1670,7 +1706,7 @@ export class DemoDataAdapter implements DataAdapter {
         userId: targetUser.id,
         role: input.role,
         title,
-        permissions: [...CORE_MEMBER_PERMISSIONS],
+        permissions: [...DEFAULT_OFFICER_PERMISSIONS],
         assignedByUserId: input.actorUserId,
       });
       return {mode: 'assigned' as const, membership, replacedUserId};
@@ -1681,7 +1717,8 @@ export class DemoDataAdapter implements DataAdapter {
       email: input.email,
       role: input.role,
       title,
-      permissions: [...CORE_MEMBER_PERMISSIONS],
+      personalMessage: input.personalMessage,
+      permissions: [...DEFAULT_OFFICER_PERMISSIONS],
       inviterUserId: input.actorUserId,
       replaceExisting: true,
     });
@@ -1697,16 +1734,21 @@ export class DemoDataAdapter implements DataAdapter {
       id: inv.id,
       clubId: inv.clubId,
       clubName: inv.clubName,
+      clubLogoUrl: inv.clubLogoUrl,
       inviterUserId: inv.inviterUserId,
       inviterName: inv.inviterName,
+      inviterRole: inv.inviterRole,
       inviteeEmail: inv.inviteeEmail,
       intendedRole: inv.intendedRole,
       title: inv.title,
+      personalMessage: inv.personalMessage || '',
       permissions: [...inv.permissions],
       status: effectiveStatus,
       expiresAt: inv.expiresAt,
       acceptedAt: inv.acceptedAt,
+      declinedAt: inv.declinedAt ?? null,
       revokedAt: inv.revokedAt,
+      revokedBy: inv.revokedBy ?? null,
       createdAt: inv.createdAt,
       updatedAt: inv.updatedAt,
       deliveryMode: inv.deliveryMode,
@@ -1718,6 +1760,7 @@ export class DemoDataAdapter implements DataAdapter {
     email: string;
     role: ClubRole;
     title?: string;
+    personalMessage?: string;
     permissions: CoreMemberPermission[];
     inviterUserId: string;
     replaceExisting?: boolean;
@@ -1738,8 +1781,8 @@ export class DemoDataAdapter implements DataAdapter {
     }
 
     const effectivePermissions: CoreMemberPermission[] = isClubOfficerRole(input.role)
-      ? [...CORE_MEMBER_PERMISSIONS]
-      : [...input.permissions];
+      ? [...DEFAULT_OFFICER_PERMISSIONS]
+      : input.permissions.filter((p) => p !== 'PUBLISH_INSTITUTION_ANNOUNCEMENTS');
 
     if (input.role === 'core_member' && effectivePermissions.includes('SCAN_ATTENDANCE')) {
       this.assertCoreScannerLimit(input.clubId);
@@ -1774,17 +1817,20 @@ export class DemoDataAdapter implements DataAdapter {
       id: `inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       clubId: club.id,
       clubName: club.name,
+      clubLogoUrl: club.logoUrl,
       inviterUserId: input.inviterUserId,
       inviterName: inviter?.name,
       inviteeEmail: input.email.trim(),
       normalizedEmail,
       intendedRole: input.role,
       title,
+      personalMessage: input.personalMessage?.trim() || '',
       permissions: effectivePermissions,
       tokenHash: hashInvitationToken(rawToken),
       status: 'pending',
       expiresAt,
       acceptedAt: null,
+      declinedAt: null,
       revokedAt: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
@@ -1792,6 +1838,17 @@ export class DemoDataAdapter implements DataAdapter {
     };
 
     this.invitations.unshift(stored);
+
+    const targetUser = this.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+    if (targetUser) {
+      await this.createNotification({
+        userId: targetUser.id,
+        title: `Club Invitation: ${club.name}`,
+        message: `You have been invited to join ${club.name} as ${title}.`,
+        category: 'invitation',
+        link: '/app/student/invitations',
+      });
+    }
 
     await invitationMailer.sendClubInvitation({
       invitationId: stored.id,
@@ -1810,6 +1867,13 @@ export class DemoDataAdapter implements DataAdapter {
   async listClubInvitations(clubId: string): Promise<ClubInvitation[]> {
     return this.invitations
       .filter((inv) => inv.clubId === clubId)
+      .map((inv) => this.stripInvitationSecret(inv));
+  }
+
+  async listInvitationsForEmail(email: string): Promise<ClubInvitation[]> {
+    const normalized = email.trim().toLowerCase();
+    return this.invitations
+      .filter((inv) => inv.normalizedEmail === normalized)
       .map((inv) => this.stripInvitationSecret(inv));
   }
 
@@ -1850,6 +1914,7 @@ export class DemoDataAdapter implements DataAdapter {
   async revokeClubInvitation(
     clubId: string,
     invitationId: string,
+    actorUserId: string,
   ): Promise<ClubInvitation | null> {
     const inv = this.invitations.find((i) => i.id === invitationId && i.clubId === clubId);
     if (!inv) return null;
@@ -1859,6 +1924,7 @@ export class DemoDataAdapter implements DataAdapter {
     const now = new Date().toISOString();
     inv.status = 'revoked';
     inv.revokedAt = now;
+    inv.revokedBy = actorUserId;
     inv.updatedAt = now;
     return this.stripInvitationSecret(inv);
   }
@@ -1876,6 +1942,61 @@ export class DemoDataAdapter implements DataAdapter {
       clubName: club?.name || inv.clubName || 'Club',
       clubSlug: club?.slug || inv.clubId,
       hasExistingAccount,
+    };
+  }
+
+  private async finalizeInvitationAcceptance(
+    inv: StoredInvitation,
+    user: UserAccount,
+  ): Promise<{
+    invitation: ClubInvitation;
+    membership: ClubMembership;
+    user: UserAccount;
+  }> {
+    const club = this.clubs.find((c) => c.id === inv.clubId);
+    if (!club) throw new NotFoundError('Club not found');
+    if (club.status !== 'active') {
+      throw new BusinessRuleError(
+        'CLUB_NOT_ACTIVE',
+        `Cannot accept invitation because ${club.name} is currently ${club.status.replace('_', ' ')}`,
+      );
+    }
+
+    if (isClubOfficerRole(inv.intendedRole)) {
+      const idx = this.memberships.findIndex(
+        (m) => m.clubId === inv.clubId && m.role === inv.intendedRole && m.userId !== user.id,
+      );
+      if (idx !== -1) this.memberships.splice(idx, 1);
+    }
+
+    const membership = await this.upsertClubMembership({
+      clubId: inv.clubId,
+      userId: user.id,
+      role: inv.intendedRole,
+      title: inv.title,
+      permissions: inv.permissions,
+      assignedByUserId: inv.inviterUserId || undefined,
+    });
+
+    const now = new Date().toISOString();
+    inv.status = 'accepted';
+    inv.acceptedAt = now;
+    inv.updatedAt = now;
+
+    await this.createNotification({
+      userId: user.id,
+      title: `Invitation Accepted: ${club.name}`,
+      message: `You are now active as ${inv.title} for ${club.name}.`,
+      category: 'club',
+      link: isClubOfficerRole(inv.intendedRole)
+        ? '/app/club-admin/dashboard'
+        : '/app/core/dashboard',
+    });
+
+    return {
+      invitation: this.stripInvitationSecret(inv),
+      membership,
+      user,
     };
   }
 
@@ -1898,6 +2019,9 @@ export class DemoDataAdapter implements DataAdapter {
     if (!inv) throw new NotFoundError('Invitation link is invalid or has been superseded');
     if (inv.status === 'revoked') {
       throw new BusinessRuleError('INVITATION_REVOKED', 'This invitation has been revoked');
+    }
+    if (inv.status === 'declined') {
+      throw new BusinessRuleError('INVITATION_DECLINED', 'This invitation has been declined');
     }
     if (inv.status === 'accepted') {
       throw new ConflictError('This invitation has already been accepted');
@@ -1922,32 +2046,83 @@ export class DemoDataAdapter implements DataAdapter {
       isBootstrapSuperAdmin: input.isBootstrapSuperAdmin,
     });
 
-    if (isClubOfficerRole(inv.intendedRole)) {
-      const idx = this.memberships.findIndex(
-        (m) => m.clubId === inv.clubId && m.role === inv.intendedRole && m.userId !== user.id,
-      );
-      if (idx !== -1) this.memberships.splice(idx, 1);
+    return this.finalizeInvitationAcceptance(inv, user);
+  }
+
+  async acceptInvitationById(input: {
+    invitationId: string;
+    userId: string;
+    email: string;
+    name?: string;
+    department?: string;
+    yearOfStudy?: string;
+    emailVerified: boolean;
+    isBootstrapSuperAdmin: boolean;
+  }) {
+    if (!input.emailVerified && !input.isBootstrapSuperAdmin) {
+      throw new ForbiddenError('Verify your institutional email before accepting this invitation');
+    }
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const inv = this.invitations.find((i) => i.id === input.invitationId);
+    if (!inv) throw new NotFoundError('Invitation not found');
+    if (inv.status === 'revoked') {
+      throw new BusinessRuleError('INVITATION_REVOKED', 'This invitation has been revoked');
+    }
+    if (inv.status === 'declined') {
+      throw new BusinessRuleError('INVITATION_DECLINED', 'This invitation has been declined');
+    }
+    if (inv.status === 'accepted') {
+      throw new ConflictError('This invitation has already been accepted');
+    }
+    if (new Date(inv.expiresAt).getTime() <= Date.now() || inv.status === 'expired') {
+      inv.status = 'expired';
+      throw new BusinessRuleError('INVITATION_EXPIRED', 'This invitation has expired');
+    }
+    if (inv.normalizedEmail !== normalizedEmail) {
+      throw new ForbiddenError('This invitation does not belong to your account');
     }
 
-    const membership = await this.upsertClubMembership({
-      clubId: inv.clubId,
-      userId: user.id,
-      role: inv.intendedRole,
-      title: inv.title,
-      permissions: inv.permissions,
-      assignedByUserId: inv.inviterUserId || undefined,
+    const user = await this.provisionAuthenticatedUser({
+      authUserId: input.userId,
+      email: input.email,
+      name: input.name,
+      department: input.department,
+      yearOfStudy: input.yearOfStudy,
+      emailVerified: input.emailVerified,
+      isBootstrapSuperAdmin: input.isBootstrapSuperAdmin,
     });
 
-    const now = new Date().toISOString();
-    inv.status = 'accepted';
-    inv.acceptedAt = now;
-    inv.updatedAt = now;
+    return this.finalizeInvitationAcceptance(inv, user);
+  }
 
-    return {
-      invitation: this.stripInvitationSecret(inv),
-      membership,
-      user,
-    };
+  async declineInvitationById(input: {
+    invitationId: string;
+    userId: string;
+    email: string;
+    userName: string;
+  }): Promise<ClubInvitation> {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const inv = this.invitations.find((i) => i.id === input.invitationId);
+    if (!inv) throw new NotFoundError('Invitation not found');
+    if (inv.normalizedEmail !== normalizedEmail) {
+      throw new ForbiddenError('You can only decline invitations addressed to your account');
+    }
+    if (inv.status === 'accepted') {
+      throw new ConflictError('Accepted invitations cannot be declined');
+    }
+    if (inv.status === 'revoked') {
+      throw new BusinessRuleError('INVITATION_REVOKED', 'This invitation has been revoked');
+    }
+    if (new Date(inv.expiresAt).getTime() <= Date.now() || inv.status === 'expired') {
+      inv.status = 'expired';
+      throw new BusinessRuleError('INVITATION_EXPIRED', 'This invitation has already expired');
+    }
+
+    const now = new Date().toISOString();
+    inv.status = 'declined';
+    inv.declinedAt = now;
+    inv.updatedAt = now;
+    return this.stripInvitationSecret(inv);
   }
 
   async getFollowsForUser(userId: string): Promise<ClubFollow[]> {
@@ -2024,8 +2199,24 @@ export class DemoDataAdapter implements DataAdapter {
             e.status,
           ),
       ).length;
+      const trackItems = activeClubs.filter((other) => other.clubType === club.clubType);
+      const trackTieCount = trackItems.filter(
+        (other) => other.followerCount === club.followerCount,
+      ).length;
+      const clubTrackIndex = trackItems.findIndex((other) => other.id === club.id);
+      let trackRank = 1;
+      for (let trackIndex = 0; trackIndex <= clubTrackIndex; trackIndex += 1) {
+        if (
+          trackIndex > 0 &&
+          trackItems[trackIndex].followerCount < trackItems[trackIndex - 1].followerCount
+        ) {
+          trackRank = trackIndex + 1;
+        }
+      }
       return {
         rank: currentRank,
+        trackRank,
+        trackTieCount,
         club: {...club},
         followerCount: club.followerCount,
         eventsHosted,
@@ -2364,7 +2555,6 @@ export class DemoDataAdapter implements DataAdapter {
 
     const latestVersion = await this.getPublishedFormVersion(ev.id);
     const status = ev.registeredCount >= ev.capacity ? 'waitlisted' : 'confirmed';
-    const regRef = `REG-${generateOpaqueQrToken().slice(7, 19)}`;
 
     if (existing && existing.status === 'cancelled') {
       existing.status = status;
@@ -2460,7 +2650,6 @@ export class DemoDataAdapter implements DataAdapter {
       updatedAt: now.toISOString(),
     });
     if (status === 'confirmed') ev.registeredCount += 1;
-    void regRef;
     return {...reg};
   }
 
@@ -2756,7 +2945,8 @@ export class DemoDataAdapter implements DataAdapter {
       });
     }
 
-    const releaseTimestamp = ev.ticketsReleasedAt && releasedCount === 0 ? ev.ticketsReleasedAt : nowIso;
+    const releaseTimestamp =
+      ev.ticketsReleasedAt && releasedCount === 0 ? ev.ticketsReleasedAt : nowIso;
     ev.ticketsReleasedAt = releaseTimestamp;
     ev.ticketsReleasedBy = actor.id;
     ev.updatedAt = nowIso;
@@ -3313,6 +3503,568 @@ export class DemoDataAdapter implements DataAdapter {
       byClub: [...byClubMap.values()].sort((a, b) => a.clubName.localeCompare(b.clubName)),
       byEvent: [...byEventMap.values()].sort((a, b) => a.eventTitle.localeCompare(b.eventTitle)),
     };
+  }
+
+  // --- Announcements, 24-Hour Expiry & Outbox ---
+
+  private normalizeAnnouncementExpiry(ann: AnnouncementItem): AnnouncementItem {
+    if (
+      ann.status === 'published' &&
+      ann.expiresAt &&
+      new Date(ann.expiresAt).getTime() <= Date.now()
+    ) {
+      ann.status = 'expired';
+    }
+    return ann;
+  }
+
+  async previewAnnouncementAudience(input: {
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+  }): Promise<AnnouncementAudiencePreview> {
+    if (input.audienceType === 'all_students') {
+      const count = this.users.filter((u) => u.status === 'active').length;
+      return {
+        audienceType: 'all_students',
+        clubId: input.clubId ?? null,
+        eventId: null,
+        eventTitle: null,
+        eligibleCount: count,
+        confirmationText: `This announcement will be visible to ${count} active students across CampusVerse.`,
+      };
+    }
+
+    const ev = this.events.find((e) => e.id === input.eventId);
+    if (!ev) throw new NotFoundError('Target event not found');
+    const count = this.registrations.filter(
+      (r) => r.eventId === ev.id && (r.status === 'confirmed' || r.status === 'attended'),
+    ).length;
+
+    return {
+      audienceType: 'event_registrants',
+      clubId: ev.clubId,
+      eventId: ev.id,
+      eventTitle: ev.title,
+      eligibleCount: count,
+      confirmationText: `This announcement will be visible to ${count} confirmed student registrants of ${ev.title}.`,
+    };
+  }
+
+  async createAnnouncement(input: {
+    publisherId: string;
+    publisherName: string;
+    publisherRole: string;
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+    title: string;
+    bodySanitized: string;
+    priority: AnnouncementPriority;
+    isPinned: boolean;
+    publishNow: boolean;
+  }): Promise<AnnouncementItem> {
+    let resolvedClubId = input.clubId ?? null;
+    let resolvedClubName: string | null = null;
+    let resolvedEventId: string | null = null;
+    let resolvedEventTitle: string | null = null;
+
+    if (input.audienceType === 'event_registrants') {
+      const ev = this.events.find((e) => e.id === input.eventId);
+      if (!ev) throw new NotFoundError('Target event not found');
+      if (ev.status === 'cancelled') {
+        throw new BusinessRuleError(
+          'EVENT_CANCELLED',
+          'Cannot publish event-registrant announcements for a cancelled event',
+        );
+      }
+      resolvedEventId = ev.id;
+      resolvedEventTitle = ev.title;
+      resolvedClubId = ev.clubId;
+    }
+
+    if (resolvedClubId) {
+      resolvedClubName = this.clubs.find((c) => c.id === resolvedClubId)?.name ?? null;
+    }
+
+    const now = new Date();
+    const publishedAt = input.publishNow ? now.toISOString() : null;
+    const expiresAt = input.publishNow
+      ? new Date(now.getTime() + TWENTY_FOUR_HOURS_MS).toISOString()
+      : null;
+
+    const item: AnnouncementItem = {
+      id: `ann-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      publisherId: input.publisherId,
+      publisherName: input.publisherName,
+      publisherRole: input.publisherRole,
+      audienceType: input.audienceType,
+      clubId: resolvedClubId,
+      clubName: resolvedClubName,
+      eventId: resolvedEventId,
+      eventTitle: resolvedEventTitle,
+      title: input.title,
+      bodyPreview:
+        input.bodySanitized.length > 220
+          ? `${input.bodySanitized.slice(0, 217).trimEnd()}...`
+          : input.bodySanitized,
+      bodySanitized: input.bodySanitized,
+      priority: input.priority,
+      isPinned: input.isPinned,
+      status: input.publishNow ? 'published' : 'draft',
+      publishedAt,
+      expiresAt,
+      version: 1,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+
+    this.announcements.unshift(item);
+
+    if (input.publishNow) {
+      this.outboxJobs.push({
+        id: `outbox-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        kind: 'announcement_published',
+        entityId: item.id,
+        audienceType: item.audienceType,
+        eventId: item.eventId ?? null,
+        status: 'pending',
+        cursorIndex: 0,
+        processedCount: 0,
+        createdAt: now.toISOString(),
+      });
+      await this.processNextOutboxBatch(500);
+    }
+
+    return {...item};
+  }
+
+  async updateAnnouncement(
+    announcementId: string,
+    updates: {
+      title?: string;
+      bodySanitized?: string;
+      priority?: AnnouncementPriority;
+      isPinned?: boolean;
+      notifyStudents?: boolean;
+    },
+  ): Promise<AnnouncementItem | null> {
+    const ann = this.announcements.find((a) => a.id === announcementId);
+    if (!ann) return null;
+    this.normalizeAnnouncementExpiry(ann);
+    if (ann.status === 'deleted') {
+      throw new BusinessRuleError('ANNOUNCEMENT_DELETED', 'Deleted announcements cannot be edited');
+    }
+    if (ann.status === 'expired') {
+      throw new BusinessRuleError(
+        'ANNOUNCEMENT_EXPIRED',
+        'Expired announcements cannot be extended or edited; publish a new announcement instead',
+      );
+    }
+
+    if (updates.title !== undefined) ann.title = updates.title;
+    if (updates.bodySanitized !== undefined) {
+      ann.bodySanitized = updates.bodySanitized;
+      ann.bodyPreview =
+        updates.bodySanitized.length > 220
+          ? `${updates.bodySanitized.slice(0, 217).trimEnd()}...`
+          : updates.bodySanitized;
+    }
+    if (updates.priority !== undefined) ann.priority = updates.priority;
+    if (updates.isPinned !== undefined) ann.isPinned = updates.isPinned;
+    ann.version += 1;
+    ann.updatedAt = new Date().toISOString();
+
+    if (ann.status === 'published' && updates.notifyStudents) {
+      this.outboxJobs.push({
+        id: `outbox-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        kind: 'announcement_updated',
+        entityId: ann.id,
+        audienceType: ann.audienceType,
+        eventId: ann.eventId ?? null,
+        status: 'pending',
+        cursorIndex: 0,
+        processedCount: 0,
+        createdAt: ann.updatedAt,
+      });
+      await this.processNextOutboxBatch(500);
+    }
+
+    return {...ann};
+  }
+
+  async publishAnnouncement(announcementId: string): Promise<AnnouncementItem | null> {
+    const ann = this.announcements.find((a) => a.id === announcementId);
+    if (!ann) return null;
+    if (ann.status === 'deleted') {
+      throw new BusinessRuleError('ANNOUNCEMENT_DELETED', 'Deleted announcements cannot be published');
+    }
+    const now = new Date();
+    ann.status = 'published';
+    ann.publishedAt = now.toISOString();
+    ann.expiresAt = new Date(now.getTime() + TWENTY_FOUR_HOURS_MS).toISOString();
+    ann.updatedAt = now.toISOString();
+
+    this.outboxJobs.push({
+      id: `outbox-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      kind: 'announcement_published',
+      entityId: ann.id,
+      audienceType: ann.audienceType,
+      eventId: ann.eventId ?? null,
+      status: 'pending',
+      cursorIndex: 0,
+      processedCount: 0,
+      createdAt: ann.updatedAt,
+    });
+    await this.processNextOutboxBatch(500);
+
+    return {...ann};
+  }
+
+  async unpublishAnnouncement(announcementId: string): Promise<AnnouncementItem | null> {
+    const ann = this.announcements.find((a) => a.id === announcementId);
+    if (!ann) return null;
+    ann.status = 'unpublished';
+    ann.updatedAt = new Date().toISOString();
+    for (const job of this.outboxJobs) {
+      if (job.entityId === announcementId && (job.status === 'pending' || job.status === 'processing')) {
+        job.status = 'cancelled';
+      }
+    }
+    return {...ann};
+  }
+
+  async archiveAnnouncement(announcementId: string): Promise<AnnouncementItem | null> {
+    const ann = this.announcements.find((a) => a.id === announcementId);
+    if (!ann) return null;
+    ann.status = 'archived';
+    ann.updatedAt = new Date().toISOString();
+    return {...ann};
+  }
+
+  async deleteAnnouncement(
+    announcementId: string,
+    actorUserId: string,
+    reason = 'Removed by authorized publisher',
+  ): Promise<AnnouncementItem | null> {
+    const ann = this.announcements.find((a) => a.id === announcementId);
+    if (!ann) return null;
+    if (ann.status === 'deleted') return {...ann};
+    const now = new Date().toISOString();
+    ann.status = 'deleted';
+    ann.deletedAt = now;
+    ann.deletedBy = actorUserId;
+    ann.deleteReason = reason;
+    ann.updatedAt = now;
+
+    for (const job of this.outboxJobs) {
+      if (job.entityId === announcementId && (job.status === 'pending' || job.status === 'processing')) {
+        job.status = 'cancelled';
+      }
+    }
+    this.notifications = this.notifications.filter(
+      (n) => n.link !== `/app/student/announcements?id=${announcementId}`,
+    );
+
+    return {...ann};
+  }
+
+  async getAnnouncementByIdRaw(announcementId: string): Promise<AnnouncementItem | null> {
+    const ann = this.announcements.find((a) => a.id === announcementId);
+    return ann ? {...this.normalizeAnnouncementExpiry(ann)} : null;
+  }
+
+  async listPublisherAnnouncements(filters?: {
+    clubId?: string;
+    eventId?: string;
+    includeDeleted?: boolean;
+  }): Promise<AnnouncementItem[]> {
+    return this.announcements
+      .map((a) => this.normalizeAnnouncementExpiry(a))
+      .filter((a) => {
+        if (filters?.clubId && a.clubId !== filters.clubId) return false;
+        if (filters?.eventId && a.eventId !== filters.eventId) return false;
+        if (!filters?.includeDeleted && a.status === 'deleted') return false;
+        return true;
+      })
+      .map((a) => ({...a}));
+  }
+
+  async listStudentAnnouncementsFeed(
+    userId: string,
+    filters?: {
+      filter?: 'all' | 'unread' | 'all_students' | 'event_registrants';
+      eventId?: string;
+      cursor?: string;
+      limit?: number;
+    },
+  ): Promise<{items: AnnouncementItem[]; nextCursor: string | null; unreadCount: number}> {
+    const user = this.users.find((u) => u.id === userId);
+    if (!user || user.status !== 'active') {
+      return {items: [], nextCursor: null, unreadCount: 0};
+    }
+
+    const eligibleEventIds = new Set(
+      this.registrations
+        .filter((r) => r.studentId === userId && (r.status === 'confirmed' || r.status === 'attended'))
+        .map((r) => r.eventId),
+    );
+
+    const visibleAll = this.announcements
+      .map((a) => this.normalizeAnnouncementExpiry(a))
+      .filter((a) => {
+        if (a.status !== 'published') return false;
+        if (a.expiresAt && new Date(a.expiresAt).getTime() <= Date.now()) return false;
+        if (a.audienceType === 'all_students') return true;
+        return Boolean(a.eventId && eligibleEventIds.has(a.eventId));
+      })
+      .map((a) => {
+        const readAt = this.readReceipts.get(`${a.id}:${userId}`) ?? null;
+        return {
+          ...a,
+          isRead: Boolean(readAt),
+          readAt,
+        };
+      })
+      .sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        return (b.publishedAt || b.createdAt).localeCompare(a.publishedAt || a.createdAt);
+      });
+
+    const unreadCount = visibleAll.filter((a) => !a.isRead).length;
+
+    const filtered = visibleAll.filter((a) => {
+      if (filters?.filter === 'unread' && a.isRead) return false;
+      if (filters?.filter === 'all_students' && a.audienceType !== 'all_students') return false;
+      if (filters?.filter === 'event_registrants' && a.audienceType !== 'event_registrants') {
+        return false;
+      }
+      if (filters?.eventId && a.eventId !== filters.eventId) return false;
+      if (filters?.cursor && (a.publishedAt || a.createdAt) > filters.cursor) return false;
+      return true;
+    });
+
+    const pageSize = Math.min(50, Math.max(1, filters?.limit ?? 20));
+    const slice = filtered.slice(0, pageSize);
+    const nextCursor =
+      filtered.length > pageSize
+        ? slice[slice.length - 1]?.publishedAt || slice[slice.length - 1]?.createdAt || null
+        : null;
+
+    return {
+      items: slice,
+      nextCursor,
+      unreadCount,
+    };
+  }
+
+  async getStudentAnnouncementDetail(
+    userId: string,
+    announcementId: string,
+  ): Promise<AnnouncementItem | null> {
+    const user = this.users.find((u) => u.id === userId);
+    if (!user || user.status !== 'active') {
+      throw new ForbiddenError('Active student account required to view announcements');
+    }
+
+    const ann = this.announcements.find((a) => a.id === announcementId);
+    if (!ann) return null;
+    this.normalizeAnnouncementExpiry(ann);
+
+    if (ann.status !== 'published') {
+      throw new NotFoundError('This announcement is no longer available.');
+    }
+
+    if (ann.audienceType === 'event_registrants') {
+      const hasReg = this.registrations.some(
+        (r) =>
+          r.eventId === ann.eventId &&
+          r.studentId === userId &&
+          (r.status === 'confirmed' || r.status === 'attended'),
+      );
+      if (!hasReg) {
+        throw new ForbiddenError('You are not eligible to view this event-specific announcement');
+      }
+    }
+
+    const readAt = this.readReceipts.get(`${ann.id}:${userId}`) ?? null;
+    return {...ann, isRead: Boolean(readAt), readAt};
+  }
+
+  async markAnnouncementRead(userId: string, announcementId: string): Promise<void> {
+    const key = `${announcementId}:${userId}`;
+    if (!this.readReceipts.has(key)) {
+      this.readReceipts.set(key, new Date().toISOString());
+    }
+  }
+
+  async cleanupExpiredAnnouncements(batchSize = 200): Promise<number> {
+    let cleaned = 0;
+    for (const ann of this.announcements) {
+      if (cleaned >= batchSize) break;
+      if (
+        ann.status === 'published' &&
+        ann.expiresAt &&
+        new Date(ann.expiresAt).getTime() <= Date.now()
+      ) {
+        ann.status = 'expired';
+        cleaned += 1;
+      }
+    }
+    return cleaned;
+  }
+
+  async processNextOutboxBatch(batchSize = 500): Promise<OutboxBatchResult> {
+    const job = this.outboxJobs.find((j) => j.status === 'pending' || j.status === 'processing');
+    if (!job) {
+      return {jobId: null, processedInBatch: 0, hasMore: false, pushTargets: []};
+    }
+
+    const ann = this.announcements.find((a) => a.id === job.entityId);
+    if (!ann || ann.status !== 'published') {
+      job.status = 'cancelled';
+      return {jobId: job.id, processedInBatch: 0, hasMore: false, pushTargets: []};
+    }
+
+    const eligibleUserIds =
+      ann.audienceType === 'all_students'
+        ? this.users.filter((u) => u.status === 'active').map((u) => u.id)
+        : Array.from(
+            new Set(
+              this.registrations
+                .filter(
+                  (r) =>
+                    r.eventId === ann.eventId &&
+                    (r.status === 'confirmed' || r.status === 'attended'),
+                )
+                .map((r) => r.studentId),
+            ),
+          );
+
+    const slice = eligibleUserIds.slice(job.cursorIndex, job.cursorIndex + batchSize);
+    for (const uid of slice) {
+      const prefs = await this.getNotificationPreferences(uid);
+      if (prefs.inAppAnnouncements) {
+        await this.createNotification({
+          userId: uid,
+          title: ann.title,
+          message:
+            ann.audienceType === 'all_students'
+              ? 'New CampusVerse announcement: Important campus update.'
+              : "New announcement for an event you're registered for.",
+          category: 'announcement',
+          link: `/app/student/announcements?id=${ann.id}`,
+        });
+      }
+    }
+
+    job.cursorIndex += slice.length;
+    job.processedCount += slice.length;
+    const hasMore = job.cursorIndex < eligibleUserIds.length;
+    job.status = hasMore ? 'processing' : 'completed';
+
+    return {
+      jobId: job.id,
+      processedInBatch: slice.length,
+      hasMore,
+      pushTargets: [],
+    };
+  }
+
+  // --- Notification Preferences & PWA Push ---
+
+  async getNotificationPreferences(userId: string): Promise<NotificationPreferences> {
+    const existing = this.preferences.get(userId);
+    if (existing) return {...existing};
+    const created: NotificationPreferences = {
+      userId,
+      inAppAnnouncements: true,
+      inAppInvitations: true,
+      pushAnnouncements: true,
+      pushInvitations: true,
+      updatedAt: new Date().toISOString(),
+    };
+    this.preferences.set(userId, created);
+    return {...created};
+  }
+
+  async updateNotificationPreferences(
+    userId: string,
+    updates: Partial<
+      Pick<
+        NotificationPreferences,
+        'inAppAnnouncements' | 'inAppInvitations' | 'pushAnnouncements' | 'pushInvitations'
+      >
+    >,
+  ): Promise<NotificationPreferences> {
+    const current = await this.getNotificationPreferences(userId);
+    const updated: NotificationPreferences = {
+      ...current,
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    };
+    this.preferences.set(userId, updated);
+    return {...updated};
+  }
+
+  async upsertPushSubscription(input: {
+    userId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    userAgent?: string;
+  }): Promise<void> {
+    const existing = this.pushSubs.find((s) => s.endpoint === input.endpoint);
+    if (existing) {
+      existing.userId = input.userId;
+      existing.p256dh = input.p256dh;
+      existing.auth = input.auth;
+      existing.userAgent = input.userAgent || '';
+      existing.isActive = true;
+      return;
+    }
+    this.pushSubs.push({
+      id: `push-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      userId: input.userId,
+      endpoint: input.endpoint,
+      p256dh: input.p256dh,
+      auth: input.auth,
+      userAgent: input.userAgent || '',
+      isActive: true,
+      lastDeliveredAt: null,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  async removePushSubscription(userId: string, endpoint?: string): Promise<void> {
+    for (const sub of this.pushSubs) {
+      if (sub.userId === userId && (!endpoint || sub.endpoint === endpoint)) {
+        sub.isActive = false;
+      }
+    }
+  }
+
+  async getPushSubscriptionStatus(
+    userId: string,
+    vapidPublicKey: string | null,
+  ): Promise<PushSubscriptionStatus> {
+    const active = this.pushSubs.filter((s) => s.userId === userId && s.isActive);
+    return {
+      supported: Boolean(vapidPublicKey),
+      vapidPublicKey,
+      activeDevicesCount: active.length,
+      devices: active.map((d) => ({
+        id: d.id,
+        userAgent: d.userAgent || 'Browser Device',
+        createdAt: d.createdAt,
+        lastDeliveredAt: d.lastDeliveredAt,
+      })),
+    };
+  }
+
+  async deactivatePushSubscriptionById(subscriptionId: string): Promise<void> {
+    const sub = this.pushSubs.find((s) => s.id === subscriptionId);
+    if (sub) sub.isActive = false;
   }
 
   async listNotificationsForUser(userId: string): Promise<NotificationItem[]> {

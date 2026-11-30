@@ -38,6 +38,169 @@ export class MembershipsController {
     }
   };
 
+  // --- Student Invitation Centre ---
+
+  listMyInvitations = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const invitations = await this.service.listMyInvitations({
+        id: req.auth!.user.id,
+        email: req.auth!.user.email,
+      });
+      sendSuccess(res, invitations);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  getMyPendingInvitationCount = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const count = await this.service.getMyPendingInvitationCount({
+        id: req.auth!.user.id,
+        email: req.auth!.user.email,
+      });
+      sendSuccess(res, {pendingCount: count});
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  previewInvitation = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const token = typeof req.query.token === 'string' ? req.query.token : '';
+      const preview = await this.service.previewInvitation(token);
+      sendSuccess(res, preview);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  acceptTokenizedInvitation = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const result = await this.service.acceptTokenizedInvitation(
+        {
+          id: req.auth!.user.id,
+          email: req.auth!.user.email,
+          name: req.auth!.user.name,
+          department: req.auth!.user.department,
+          yearOfStudy: req.auth!.user.yearOfStudy,
+          emailVerified: req.auth!.user.emailVerified,
+          isSuperAdmin: req.auth!.user.isSuperAdmin,
+        },
+        req.body,
+      );
+      sendSuccess(res, result);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  acceptMyInvitation = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const result = await this.service.acceptMyInvitation(
+        {
+          id: req.auth!.user.id,
+          email: req.auth!.user.email,
+          name: req.auth!.user.name,
+          department: req.auth!.user.department,
+          yearOfStudy: req.auth!.user.yearOfStudy,
+          emailVerified: req.auth!.user.emailVerified,
+          isSuperAdmin: req.auth!.user.isSuperAdmin,
+        },
+        req.params.invitationId,
+      );
+      sendSuccess(res, result);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  declineMyInvitation = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const declined = await this.service.declineMyInvitation(
+        {
+          id: req.auth!.user.id,
+          email: req.auth!.user.email,
+          name: req.auth!.user.name,
+        },
+        req.params.invitationId,
+      );
+      sendSuccess(res, declined);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  // --- Club Officer & Super Admin Invitation Management ---
+
+  listClubInvitations = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const invitations = await this.service.listClubInvitations(req.params.clubId);
+      sendSuccess(res, invitations);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  createClubInvitation = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const created = await this.service.createClubInvitation(
+        req.params.clubId,
+        {
+          id: req.auth!.user.id,
+          name: req.auth!.user.name,
+          isSuperAdmin: req.auth!.user.isSuperAdmin,
+          memberships: req.auth!.memberships,
+        },
+        req.body,
+      );
+      sendSuccess(res, created, 201);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  resendClubInvitation = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const resent = await this.service.resendClubInvitation(
+        req.params.clubId,
+        req.params.invitationId,
+        {
+          id: req.auth!.user.id,
+          name: req.auth!.user.name,
+        },
+      );
+      sendSuccess(res, resent);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  revokeClubInvitation = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const revoked = await this.service.revokeClubInvitation(
+        req.params.clubId,
+        req.params.invitationId,
+        {
+          id: req.auth!.user.id,
+          name: req.auth!.user.name,
+        },
+      );
+      sendSuccess(res, revoked);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  // --- Club Team & Permissions ---
+
   listTeam = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const team = await this.service.getClubTeam(req.params.clubId);

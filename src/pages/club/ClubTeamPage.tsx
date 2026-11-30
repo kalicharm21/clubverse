@@ -32,9 +32,16 @@ export const ClubTeamPage: React.FC = () => {
   const queryClient = useQueryClient();
 
   const isPresidentOrSuper = Boolean(
-    user?.isSuperAdmin || activeMembership?.role === 'president',
+    user?.isSuperAdmin ||
+      (activeMembership?.clubId === activeClubId && activeMembership?.role === 'president'),
   );
-  const isVicePresident = activeMembership?.role === 'vice_president' && !user?.isSuperAdmin;
+  const isVicePresident =
+    !user?.isSuperAdmin &&
+    activeMembership?.clubId === activeClubId &&
+    activeMembership?.role === 'vice_president';
+  const canManageInvitations = Boolean(
+    activeClubId && (isPresidentOrSuper || isVicePresident),
+  );
 
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
@@ -58,7 +65,7 @@ export const ClubTeamPage: React.FC = () => {
   const {data: invitations = [], isLoading: invitationsLoading} = useQuery({
     queryKey: ['club-invitations', activeClubId],
     queryFn: () => apiClient.listClubInvitations(activeClubId!),
-    enabled: Boolean(activeClubId),
+    enabled: canManageInvitations,
   });
 
   const coreScannerCount = useMemo(
@@ -73,7 +80,9 @@ export const ClubTeamPage: React.FC = () => {
   const invalidateTeamCaches = async () => {
     await Promise.all([
       queryClient.invalidateQueries({queryKey: ['club-team', activeClubId]}),
-      queryClient.invalidateQueries({queryKey: ['club-invitations', activeClubId]}),
+      ...(canManageInvitations
+        ? [queryClient.invalidateQueries({queryKey: ['club-invitations', activeClubId]})]
+        : []),
       queryClient.invalidateQueries({queryKey: ['club', activeClubId]}),
       queryClient.invalidateQueries({queryKey: ['admin-clubs']}),
     ]);
@@ -193,7 +202,9 @@ export const ClubTeamPage: React.FC = () => {
   const openInviteModal = () => {
     setInviteError(null);
     setRole('core_member');
-    setPermissions(scannerSlotsFull ? ['VIEW_REGISTRATIONS'] : ['VIEW_REGISTRATIONS', 'SCAN_ATTENDANCE']);
+    setPermissions(
+      scannerSlotsFull ? ['VIEW_REGISTRATIONS'] : ['VIEW_REGISTRATIONS', 'SCAN_ATTENDANCE'],
+    );
     setInviteOpen(true);
   };
 
@@ -210,10 +221,12 @@ export const ClubTeamPage: React.FC = () => {
           </p>
         </div>
 
-        <Button onClick={openInviteModal}>
-          <UserPlus className="h-4 w-4" />
-          Invite Team Member
-        </Button>
+        {canManageInvitations && (
+          <Button onClick={openInviteModal}>
+            <UserPlus className="h-4 w-4" />
+            Invite Team Member
+          </Button>
+        )}
       </div>
 
       {/* 4-Scanner Capacity Meter + VP Governance Info */}
@@ -271,7 +284,9 @@ export const ClubTeamPage: React.FC = () => {
             const isOfficer = isClubOfficerRole(member.role);
             const canModifyThisMember =
               user?.isSuperAdmin ||
-              (activeMembership?.role === 'president' && member.role !== 'president') ||
+              (activeMembership?.clubId === activeClubId &&
+                activeMembership?.role === 'president' &&
+                member.role !== 'president') ||
               (!isOfficer && (isPresidentOrSuper || isVicePresident));
 
             return (
@@ -364,71 +379,73 @@ export const ClubTeamPage: React.FC = () => {
       )}
 
       {/* Pending & Historical Invitations */}
-      <Card className="p-6">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4">
-          <div className="flex items-center gap-2">
-            <MailPlus className="h-4 w-4 text-violet-700" />
-            <h2 className="font-display text-base font-semibold text-slate-900">
-              Club Team Invitations ({invitations.length})
-            </h2>
+      {canManageInvitations && (
+        <Card className="p-6">
+          <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-2">
+              <MailPlus className="h-4 w-4 text-violet-700" />
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Club Team Invitations ({invitations.length})
+              </h2>
+            </div>
+            <span className="text-xs text-slate-500">
+              Single-use SHA-256 tokenized links (72h TTL)
+            </span>
           </div>
-          <span className="text-xs text-slate-500">
-            Single-use SHA-256 tokenized links (72h TTL)
-          </span>
-        </div>
 
-        {invitationsLoading ? (
-          <div className="pt-4">
-            <LoadingSkeleton rows={2} />
-          </div>
-        ) : invitations.length === 0 ? (
-          <p className="pt-4 text-xs text-slate-500">
-            No invitations dispatched yet. Use Invite Team Member above to onboard officers.
-          </p>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {invitations.map((inv) => (
-              <div
-                key={inv.id}
-                className="flex flex-col justify-between gap-3 py-3.5 sm:flex-row sm:items-center"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">{inv.inviteeEmail}</p>
-                  <p className="text-xs text-slate-500">
-                    {CLUB_ROLE_LABELS[inv.intendedRole]} · {inv.title} · Expires{' '}
-                    {new Date(inv.expiresAt).toLocaleString()}
-                  </p>
+          {invitationsLoading ? (
+            <div className="pt-4">
+              <LoadingSkeleton rows={2} />
+            </div>
+          ) : invitations.length === 0 ? (
+            <p className="pt-4 text-xs text-slate-500">
+              No invitations dispatched yet. Use Invite Team Member above to onboard officers.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {invitations.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="flex flex-col justify-between gap-3 py-3.5 sm:flex-row sm:items-center"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">{inv.inviteeEmail}</p>
+                    <p className="text-xs text-slate-500">
+                      {CLUB_ROLE_LABELS[inv.intendedRole]} · {inv.title} · Expires{' '}
+                      {new Date(inv.expiresAt).toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusLabel status={inv.status} />
+                    {inv.status === 'pending' && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={resendMutation.isPending}
+                          onClick={() => resendMutation.mutate(inv.id)}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Resend
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={revokeMutation.isPending}
+                          onClick={() => revokeMutation.mutate(inv.id)}
+                        >
+                          <XCircle className="h-3.5 w-3.5 text-red-600" />
+                          Revoke
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusLabel status={inv.status} />
-                  {inv.status === 'pending' && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        loading={resendMutation.isPending}
-                        onClick={() => resendMutation.mutate(inv.id)}
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Resend
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        loading={revokeMutation.isPending}
-                        onClick={() => revokeMutation.mutate(inv.id)}
-                      >
-                        <XCircle className="h-3.5 w-3.5 text-red-600" />
-                        Revoke
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
 
       <Modal
         open={inviteOpen}

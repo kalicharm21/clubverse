@@ -1,6 +1,10 @@
 import type {
   AdminAnalyticsResponse,
   AdminDashboardStats,
+  AnnouncementAudiencePreview,
+  AnnouncementAudienceType,
+  AnnouncementItem,
+  AnnouncementPriority,
   AttendanceRecord,
   AttendanceSummary,
   AuditLogEntry,
@@ -24,7 +28,9 @@ import type {
   FormField,
   HallOfFameEntry,
   NotificationItem,
+  NotificationPreferences,
   PaginatedResult,
+  PushSubscriptionStatus,
   Registration,
   RegistrationForm,
   SystemSettings,
@@ -37,6 +43,22 @@ export interface ResolvedAuthContext {
   user: UserAccount;
   memberships: ClubMembership[];
   followedClubIds: string[];
+}
+
+export interface OutboxBatchResult {
+  jobId: string | null;
+  processedInBatch: number;
+  hasMore: boolean;
+  pushTargets: Array<{
+    subscriptionId: string;
+    userId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    title: string;
+    body: string;
+    link: string;
+  }>;
 }
 
 export interface DataAdapter {
@@ -92,6 +114,7 @@ export interface DataAdapter {
   listClubs(filters?: {
     search?: string;
     category?: string;
+    clubType?: Club['clubType'];
     status?: ClubStatus;
     includeAllStatuses?: boolean;
     sortBy?: 'followers' | 'name' | 'events';
@@ -101,6 +124,7 @@ export interface DataAdapter {
   listClubsPaginated?(filters?: {
     search?: string;
     category?: string;
+    clubType?: Club['clubType'];
     status?: ClubStatus;
     includeAllStatuses?: boolean;
     sortBy?: 'followers' | 'name' | 'events';
@@ -111,11 +135,14 @@ export interface DataAdapter {
   createClub(input: {
     name: string;
     slug?: string;
+    clubType?: Club['clubType'];
     category: Club['category'];
     tagline: string;
     description: string;
     meetingSchedule: string;
     contactEmail: string;
+    websiteUrl?: string;
+    linkedinUrl?: string;
     instagramUrl?: string;
     foundedYear?: number;
     status?: ClubStatus;
@@ -153,6 +180,7 @@ export interface DataAdapter {
     email: string;
     role: 'president' | 'vice_president';
     title?: string;
+    personalMessage?: string;
     replaceExisting?: boolean;
     sendInvitation?: boolean;
     actorUserId: string;
@@ -167,11 +195,13 @@ export interface DataAdapter {
     email: string;
     role: ClubRole;
     title?: string;
+    personalMessage?: string;
     permissions: CoreMemberPermission[];
     inviterUserId: string;
     replaceExisting?: boolean;
   }): Promise<ClubInvitation>;
   listClubInvitations(clubId: string): Promise<ClubInvitation[]>;
+  listInvitationsForEmail(email: string): Promise<ClubInvitation[]>;
   resendClubInvitation(
     clubId: string,
     invitationId: string,
@@ -202,6 +232,26 @@ export interface DataAdapter {
     membership: ClubMembership;
     user: UserAccount;
   }>;
+  acceptInvitationById(input: {
+    invitationId: string;
+    userId: string;
+    email: string;
+    name?: string;
+    department?: string;
+    yearOfStudy?: string;
+    emailVerified: boolean;
+    isBootstrapSuperAdmin: boolean;
+  }): Promise<{
+    invitation: ClubInvitation;
+    membership: ClubMembership;
+    user: UserAccount;
+  }>;
+  declineInvitationById(input: {
+    invitationId: string;
+    userId: string;
+    email: string;
+    userName: string;
+  }): Promise<ClubInvitation>;
 
   getFollowsForUser(userId: string): Promise<ClubFollow[]>;
   followClub(userId: string, clubId: string): Promise<ClubFollow>;
@@ -358,11 +408,94 @@ export interface DataAdapter {
     eventId?: string;
   }): Promise<FinanceSummaryResponse>;
 
-  // Notifications
+  // Announcements, 24-Hour Expiry & Outbox
+  previewAnnouncementAudience(input: {
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+  }): Promise<AnnouncementAudiencePreview>;
+  createAnnouncement(input: {
+    publisherId: string;
+    publisherName: string;
+    publisherRole: string;
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+    title: string;
+    bodySanitized: string;
+    priority: AnnouncementPriority;
+    isPinned: boolean;
+    publishNow: boolean;
+  }): Promise<AnnouncementItem>;
+  updateAnnouncement(
+    announcementId: string,
+    updates: {
+      title?: string;
+      bodySanitized?: string;
+      priority?: AnnouncementPriority;
+      isPinned?: boolean;
+      notifyStudents?: boolean;
+    },
+  ): Promise<AnnouncementItem | null>;
+  publishAnnouncement(announcementId: string): Promise<AnnouncementItem | null>;
+  unpublishAnnouncement(announcementId: string): Promise<AnnouncementItem | null>;
+  archiveAnnouncement(announcementId: string): Promise<AnnouncementItem | null>;
+  deleteAnnouncement(
+    announcementId: string,
+    actorUserId: string,
+    reason?: string,
+  ): Promise<AnnouncementItem | null>;
+  getAnnouncementByIdRaw(announcementId: string): Promise<AnnouncementItem | null>;
+  listPublisherAnnouncements(filters?: {
+    clubId?: string;
+    eventId?: string;
+    includeDeleted?: boolean;
+  }): Promise<AnnouncementItem[]>;
+  listStudentAnnouncementsFeed(
+    userId: string,
+    filters?: {
+      filter?: 'all' | 'unread' | 'all_students' | 'event_registrants';
+      eventId?: string;
+      cursor?: string;
+      limit?: number;
+    },
+  ): Promise<{items: AnnouncementItem[]; nextCursor: string | null; unreadCount: number}>;
+  getStudentAnnouncementDetail(
+    userId: string,
+    announcementId: string,
+  ): Promise<AnnouncementItem | null>;
+  markAnnouncementRead(userId: string, announcementId: string): Promise<void>;
+  cleanupExpiredAnnouncements(batchSize?: number): Promise<number>;
+  processNextOutboxBatch(batchSize?: number): Promise<OutboxBatchResult>;
+
+  // Notifications, Preferences & PWA Push
   listNotificationsForUser(userId: string): Promise<NotificationItem[]>;
   markNotificationRead(userId: string, notificationId: string): Promise<NotificationItem | null>;
   markAllNotificationsRead(userId: string): Promise<void>;
   createNotification(input: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>): Promise<NotificationItem>;
+  getNotificationPreferences(userId: string): Promise<NotificationPreferences>;
+  updateNotificationPreferences(
+    userId: string,
+    updates: Partial<
+      Pick<
+        NotificationPreferences,
+        'inAppAnnouncements' | 'inAppInvitations' | 'pushAnnouncements' | 'pushInvitations'
+      >
+    >,
+  ): Promise<NotificationPreferences>;
+  upsertPushSubscription(input: {
+    userId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    userAgent?: string;
+  }): Promise<void>;
+  removePushSubscription(userId: string, endpoint?: string): Promise<void>;
+  getPushSubscriptionStatus(
+    userId: string,
+    vapidPublicKey: string | null,
+  ): Promise<PushSubscriptionStatus>;
+  deactivatePushSubscriptionById(subscriptionId: string): Promise<void>;
 
   // Admin & Audit
   getAdminDashboardStats(): Promise<AdminDashboardStats>;

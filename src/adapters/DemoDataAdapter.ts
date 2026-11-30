@@ -2,6 +2,8 @@ import {DemoDataAdapter as ServerDemoAdapter} from '../../server/adapters/DemoDa
 import {escapeCsvCell, rupeesToMinorUnits} from '../../server/shared/utils/crypto.ts';
 import {BusinessRuleError, NotFoundError} from '../../server/shared/errors/AppError.ts';
 import type {
+  AnnouncementAudienceType,
+  AnnouncementPriority,
   Club,
   ClubRole,
   ClubStatus,
@@ -13,6 +15,7 @@ import type {
   FinancialLineItem,
   FormAnswerValue,
   FormField,
+  NotificationPreferences,
   RegistrationForm,
   SystemSettings,
 } from '../../shared/types/domain.ts';
@@ -99,13 +102,52 @@ export class ClientDemoDataAdapter implements ClientDataAdapter {
     return (await this.store.updateUserProfile(this.currentUserId, input))!;
   }
 
-  listClubs(params?: {search?: string; category?: string; sortBy?: string}) {
+  // --- Student Invitation Centre ---
+
+  async listMyInvitations() {
+    const user = (await this.store.getUserById(this.currentUserId))!;
+    return this.store.listInvitationsForEmail(user.email);
+  }
+
+  async acceptMyInvitation(invitationId: string) {
+    const user = (await this.store.getUserById(this.currentUserId))!;
+    return this.store.acceptInvitationById({
+      invitationId,
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      department: user.department,
+      yearOfStudy: user.yearOfStudy,
+      emailVerified: true,
+      isBootstrapSuperAdmin: user.isSuperAdmin,
+    });
+  }
+
+  async declineMyInvitation(invitationId: string) {
+    const user = (await this.store.getUserById(this.currentUserId))!;
+    return this.store.declineInvitationById({
+      invitationId,
+      userId: user.id,
+      email: user.email,
+      userName: user.name,
+    });
+  }
+
+  // --- Clubs & Memberships ---
+
+  listClubs(params?: {
+    search?: string;
+    category?: string;
+    clubType?: Club['clubType'];
+    sortBy?: string;
+  }) {
     return this.store.listClubs(params as Parameters<ServerDemoAdapter['listClubs']>[0]);
   }
 
   listClubsPaginated(params?: {
     search?: string;
     category?: string;
+    clubType?: Club['clubType'];
     sortBy?: string;
     page?: number;
     pageSize?: number;
@@ -126,11 +168,15 @@ export class ClientDemoDataAdapter implements ClientDataAdapter {
   createClub(input: {
     name: string;
     slug?: string;
+    clubType?: Club['clubType'];
     category: Club['category'];
     tagline: string;
     description: string;
     meetingSchedule: string;
     contactEmail: string;
+    websiteUrl?: string;
+    linkedinUrl?: string;
+    instagramUrl?: string;
     foundedYear?: number;
     status?: ClubStatus;
   }) {
@@ -214,6 +260,7 @@ export class ClientDemoDataAdapter implements ClientDataAdapter {
       email: string;
       role: 'president' | 'vice_president';
       title?: string;
+      personalMessage?: string;
       replaceExisting?: boolean;
       sendInvitation?: boolean;
     },
@@ -235,6 +282,7 @@ export class ClientDemoDataAdapter implements ClientDataAdapter {
       email: string;
       role: ClubRole;
       title?: string;
+      personalMessage?: string;
       permissions: CoreMemberPermission[];
       replaceExisting?: boolean;
     },
@@ -251,7 +299,7 @@ export class ClientDemoDataAdapter implements ClientDataAdapter {
   }
 
   async revokeClubInvitation(clubId: string, invitationId: string) {
-    return (await this.store.revokeClubInvitation(clubId, invitationId))!;
+    return (await this.store.revokeClubInvitation(clubId, invitationId, this.currentUserId))!;
   }
 
   previewInvitation(token: string) {
@@ -651,6 +699,138 @@ export class ClientDemoDataAdapter implements ClientDataAdapter {
     return this.createClubFinanceEntry(ev.clubId, {...input, eventId: ev.id});
   }
 
+  // --- Announcements, 24-Hour Expiry & Audience Preview ---
+
+  previewAnnouncementAudience(input: {
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+  }) {
+    return this.store.previewAnnouncementAudience(input);
+  }
+
+  async createAnnouncement(input: {
+    title: string;
+    body: string;
+    audienceType: AnnouncementAudienceType;
+    clubId?: string | null;
+    eventId?: string | null;
+    priority: AnnouncementPriority;
+    isPinned: boolean;
+    publishNow: boolean;
+  }) {
+    const user = (await this.store.getUserById(this.currentUserId))!;
+    return this.store.createAnnouncement({
+      publisherId: user.id,
+      publisherName: user.name,
+      publisherRole: user.isSuperAdmin ? 'Super Admin' : 'Club Officer',
+      audienceType: input.audienceType,
+      clubId: input.clubId ?? null,
+      eventId: input.eventId ?? null,
+      title: input.title,
+      bodySanitized: input.body,
+      priority: input.priority,
+      isPinned: input.isPinned,
+      publishNow: input.publishNow,
+    });
+  }
+
+  async updateAnnouncement(
+    announcementId: string,
+    updates: {
+      title?: string;
+      body?: string;
+      priority?: AnnouncementPriority;
+      isPinned?: boolean;
+      notifyStudents?: boolean;
+    },
+  ) {
+    const updated = await this.store.updateAnnouncement(announcementId, {
+      title: updates.title,
+      bodySanitized: updates.body,
+      priority: updates.priority,
+      isPinned: updates.isPinned,
+      notifyStudents: updates.notifyStudents,
+    });
+    if (!updated) throw new NotFoundError('Announcement not found');
+    return updated;
+  }
+
+  async publishAnnouncement(announcementId: string) {
+    const published = await this.store.publishAnnouncement(announcementId);
+    if (!published) throw new NotFoundError('Announcement not found');
+    return published;
+  }
+
+  async unpublishAnnouncement(announcementId: string) {
+    const unpublished = await this.store.unpublishAnnouncement(announcementId);
+    if (!unpublished) throw new NotFoundError('Announcement not found');
+    return unpublished;
+  }
+
+  async archiveAnnouncement(announcementId: string) {
+    const archived = await this.store.archiveAnnouncement(announcementId);
+    if (!archived) throw new NotFoundError('Announcement not found');
+    return archived;
+  }
+
+  async deleteAnnouncement(announcementId: string, reason?: string) {
+    const deleted = await this.store.deleteAnnouncement(
+      announcementId,
+      this.currentUserId,
+      reason,
+    );
+    if (!deleted) throw new NotFoundError('Announcement not found');
+    return deleted;
+  }
+
+  listManagedAnnouncements(params?: {clubId?: string; eventId?: string}) {
+    return this.store.listPublisherAnnouncements(params);
+  }
+
+  listStudentAnnouncementsFeed(params?: {
+    filter?: 'all' | 'unread' | 'all_students' | 'event_registrants';
+    eventId?: string;
+    cursor?: string;
+    limit?: number;
+  }) {
+    return this.store.listStudentAnnouncementsFeed(this.currentUserId, params);
+  }
+
+  async getStudentAnnouncementDetail(announcementId: string) {
+    const detail = await this.store.getStudentAnnouncementDetail(
+      this.currentUserId,
+      announcementId,
+    );
+    if (!detail) throw new NotFoundError('Announcement not found');
+    return detail;
+  }
+
+  async markAnnouncementRead(announcementId: string) {
+    await this.store.markAnnouncementRead(this.currentUserId, announcementId);
+    return {read: true};
+  }
+
+  async toggleInstitutionAnnouncementPermission(
+    clubId: string,
+    membershipId: string,
+    grant: boolean,
+  ) {
+    const team = await this.store.getClubMemberships(clubId);
+    const target = team.find((m) => m.id === membershipId);
+    if (!target) throw new NotFoundError('Club membership not found');
+    const nextPermissions: CoreMemberPermission[] = grant
+      ? Array.from(new Set([...target.permissions, 'PUBLISH_INSTITUTION_ANNOUNCEMENTS']))
+      : target.permissions.filter((p) => p !== 'PUBLISH_INSTITUTION_ANNOUNCEMENTS');
+    const updated = await this.store.updateMembershipPermissions(clubId, membershipId, {
+      permissions: nextPermissions,
+    });
+    if (!updated) throw new NotFoundError('Club membership not found');
+    return updated;
+  }
+
+  // --- Notifications, Preferences & PWA Web Push ---
+
   listNotifications() {
     return this.store.listNotificationsForUser(this.currentUserId);
   }
@@ -662,6 +842,43 @@ export class ClientDemoDataAdapter implements ClientDataAdapter {
   markAllNotificationsRead() {
     return this.store.markAllNotificationsRead(this.currentUserId);
   }
+
+  getNotificationPreferences() {
+    return this.store.getNotificationPreferences(this.currentUserId);
+  }
+
+  updateNotificationPreferences(
+    updates: Partial<
+      Pick<
+        NotificationPreferences,
+        'inAppAnnouncements' | 'inAppInvitations' | 'pushAnnouncements' | 'pushInvitations'
+      >
+    >,
+  ) {
+    return this.store.updateNotificationPreferences(this.currentUserId, updates);
+  }
+
+  getPushSubscriptionStatus() {
+    return this.store.getPushSubscriptionStatus(this.currentUserId, null);
+  }
+
+  async subscribePush(input: {endpoint: string; keys: {p256dh: string; auth: string}}) {
+    await this.store.upsertPushSubscription({
+      userId: this.currentUserId,
+      endpoint: input.endpoint,
+      p256dh: input.keys.p256dh,
+      auth: input.keys.auth,
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'client-demo',
+    });
+    return {subscribed: true};
+  }
+
+  async unsubscribePush(endpoint?: string) {
+    await this.store.removePushSubscription(this.currentUserId, endpoint);
+    return {unsubscribed: true};
+  }
+
+  // --- Super Admin ---
 
   getAdminDashboard() {
     return this.store.getAdminDashboardStats();
