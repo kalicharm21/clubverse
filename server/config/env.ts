@@ -8,6 +8,9 @@ const runtimeFallbackSecret = crypto.randomBytes(32).toString('hex');
 const nodeEnv = process.env.NODE_ENV || 'development';
 const isProduction = nodeEnv === 'production';
 
+const parsedPort = Number(process.env.PORT);
+const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
+
 const databaseUrl = process.env.DATABASE_URL?.trim() || '';
 const databaseMigrationUrl = process.env.DATABASE_MIGRATION_URL?.trim() || '';
 
@@ -32,10 +35,24 @@ const superAdminBootstrapEmails = (process.env.SUPER_ADMIN_BOOTSTRAP_EMAILS || '
   .map((e) => e.trim().toLowerCase())
   .filter(Boolean);
 
+const configuredTicketEncryptionKey = process.env.TICKET_ENCRYPTION_KEY?.trim() || '';
+if (isProduction && !configuredTicketEncryptionKey) {
+  throw new Error(
+    'FATAL: TICKET_ENCRYPTION_KEY is required in production. Refusing to start with a derived ticket signing key.',
+  );
+}
+
+const ticketEncryptionKey =
+  configuredTicketEncryptionKey ||
+  crypto
+    .createHash('sha256')
+    .update(`campusverse-ticket-seal:${effectiveRuntimeDbUrl || supabaseUrl || 'dev-local'}`)
+    .digest('hex');
+
 export const env = {
   nodeEnv,
-  port: Number(process.env.PORT || 3000),
-  appUrl: process.env.APP_URL || 'http://localhost:3000',
+  port,
+  appUrl: process.env.APP_URL?.trim() || 'http://localhost:3000',
   isProduction,
   databaseUrl,
   databaseMigrationUrl,
@@ -46,7 +63,7 @@ export const env = {
   supabaseServiceRoleKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
   supabaseJwtSecret: (process.env.SUPABASE_JWT_SECRET || '').trim(),
   smtpUrl: (process.env.SMTP_URL || '').trim(),
-  smtpFrom: (process.env.SMTP_FROM || 'no-reply@campusverse.edu').trim(),
+  smtpFrom: (process.env.SMTP_FROM?.trim() || 'no-reply@campusverse.edu'),
   invitationTtlHours: Math.max(1, Number(process.env.INVITATION_TTL_HOURS || 72) || 72),
   maxCsvExportRows: Math.max(100, Number(process.env.MAX_CSV_EXPORT_ROWS || 5000) || 5000),
   institutionalEmailDomains,
@@ -57,16 +74,10 @@ export const env = {
     process.env.ENABLE_DEMO_MODE === 'true' &&
     !databaseUrl &&
     !databaseMigrationUrl,
-  sessionSecret: process.env.SESSION_SECRET || runtimeFallbackSecret,
-  ticketEncryptionKey:
-    process.env.TICKET_ENCRYPTION_KEY?.trim() ||
-    crypto
-      .createHash('sha256')
-      .update(`campusverse-ticket-seal:${effectiveRuntimeDbUrl || supabaseUrl || 'dev-local'}`)
-      .digest('hex'),
+  sessionSecret: process.env.SESSION_SECRET?.trim() || runtimeFallbackSecret,
+  ticketEncryptionKey,
   corsAllowedOrigins: (process.env.CORS_ALLOWED_ORIGINS || 'http://localhost:3000')
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean),
 };
-

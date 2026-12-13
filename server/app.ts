@@ -74,10 +74,36 @@ export function createApp(adapter: DataAdapter = demoDataAdapter): Express {
 
   app.use(compression({threshold: 1024}));
 
+  const supabaseConnectOrigins = env.supabaseUrl
+    ? [env.supabaseUrl, env.supabaseUrl.replace(/^http/, 'ws')]
+    : [];
+
   app.use(
     helmet({
-      contentSecurityPolicy: false,
-      frameguard: false,
+      frameguard: {action: 'deny'},
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: [
+            "'self'",
+            ...(!env.isProduction ? ["'unsafe-inline'", "'unsafe-eval'"] : []),
+          ],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          styleSrcElem: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+          connectSrc: [
+            "'self'",
+            ...supabaseConnectOrigins,
+            'https://*.supabase.co',
+            'wss://*.supabase.co',
+            ...(!env.isProduction ? ['ws://localhost:*', 'http://localhost:*'] : []),
+          ],
+          fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+          objectSrc: ["'none'"],
+          frameAncestors: ["'none'"],
+          upgradeInsecureRequests: env.isProduction ? [] : null,
+        },
+      },
     }),
   );
 
@@ -85,19 +111,17 @@ export function createApp(adapter: DataAdapter = demoDataAdapter): Express {
     cors({
       origin: (origin, callback) => {
         if (!origin) return callback(null, true);
-        if (
-          env.corsAllowedOrigins.includes(origin) ||
-          origin.endsWith('.run.app') ||
-          origin.startsWith('http://localhost:') ||
-          origin.startsWith('http://127.0.0.1:')
-        ) {
+        const isLocalDevOrigin =
+          !env.isProduction &&
+          (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:'));
+        if (env.corsAllowedOrigins.includes(origin) || isLocalDevOrigin) {
           return callback(null, true);
         }
         return callback(new Error('Origin not allowed by CORS policy'));
       },
       credentials: false,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
     }),
   );
 

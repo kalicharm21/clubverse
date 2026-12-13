@@ -263,9 +263,9 @@ describe('CampusVerse Frontend Components', () => {
     );
   });
 
-  it('renders LoginPage with isolated Development Auth Adapter when demoModeEnabled is true', async () => {
+it('renders LoginPage with isolated Development Auth Adapter when demoModeEnabled is true', async () => {
     renderWithProviders(<LoginPage />);
-    expect(await screen.findByText(/Phase 1 Development Auth Adapter/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Local Development Sandbox/i)).toBeInTheDocument();
     expect(await screen.findByText('Aarav Mehta')).toBeInTheDocument();
     expect(screen.getByText('Dr. Elena Vance')).toBeInTheDocument();
   });
@@ -299,8 +299,9 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
     vi.clearAllMocks();
   });
 
-  it('shows all clubs tied at rank #3 inside the Hall of Fame podium showcase', async () => {
-    const spy = vi.spyOn(apiClient, 'getHallOfFame').mockResolvedValueOnce([
+ it('shows all clubs tied at rank #3 inside the Hall of Fame podium showcase', async () => {
+    const originalGetHallOfFame = apiClient.getHallOfFame;
+    apiClient.getHallOfFame = vi.fn().mockResolvedValue([
       {
         rank: 1,
         trackRank: 1,
@@ -414,7 +415,7 @@ describe('CampusVerse Phase 3 & Phase 4 Frontend Workflows', () => {
       expect(screen.getAllByText('Third Place Tie Beta').length).toBeGreaterThan(0);
       expect(screen.getAllByText(/Rank #3 \(Tied\)/)).toHaveLength(2);
     } finally {
-      spy.mockRestore();
+      apiClient.getHallOfFame = originalGetHallOfFame;
     }
   });
 

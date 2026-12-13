@@ -1117,40 +1117,150 @@ ALTER TABLE IF EXISTS public.notification_outbox ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.notification_preferences ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.push_subscriptions ENABLE ROW LEVEL SECURITY;
 
+-- announcements: published non-expired announcements scoped by audience; club officers/publishers manage club announcements; super admin / system auth full access
 DROP POLICY IF EXISTS announcements_app_policy ON public.announcements;
-CREATE POLICY announcements_app_policy ON public.announcements
-  FOR ALL TO campusverse_app
-  USING (true)
-  WITH CHECK (true);
+DROP POLICY IF EXISTS announcements_select_policy ON public.announcements;
+CREATE POLICY announcements_select_policy ON public.announcements
+  FOR SELECT TO campusverse_app
+  USING (
+    public.app_is_system_auth()
+    OR public.app_is_super_admin()
+    OR (
+      status = 'published'
+      AND (expires_at IS NULL OR expires_at > NOW())
+      AND public.app_current_user_id() IS NOT NULL
+      AND (
+        audience_type = 'all_students'
+        OR (
+          audience_type = 'event_registrants'
+          AND event_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM public.registrations r
+            WHERE r.event_id = announcements.event_id
+              AND r.user_id = public.app_current_user_id()
+              AND r.status IN ('confirmed', 'attended')
+          )
+        )
+      )
+    )
+    OR (
+      club_id IS NOT NULL
+      AND (
+        public.app_has_club_permission(club_id, 'PUBLISH_CLUB_ANNOUNCEMENTS')
+        OR public.app_has_club_permission(club_id, 'PUBLISH_EVENT_ANNOUNCEMENTS')
+        OR public.app_has_club_permission(club_id, 'MANAGE_EVENTS')
+      )
+    )
+  );
 
+DROP POLICY IF EXISTS announcements_insert_policy ON public.announcements;
+CREATE POLICY announcements_insert_policy ON public.announcements
+  FOR INSERT TO campusverse_app
+  WITH CHECK (
+    public.app_is_super_admin()
+    OR public.app_current_global_role() = 'system_seed'
+    OR (
+      club_id IS NOT NULL
+      AND (
+        public.app_has_club_permission(club_id, 'PUBLISH_CLUB_ANNOUNCEMENTS')
+        OR public.app_has_club_permission(club_id, 'PUBLISH_EVENT_ANNOUNCEMENTS')
+        OR public.app_has_club_permission(club_id, 'MANAGE_EVENTS')
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS announcements_update_policy ON public.announcements;
+CREATE POLICY announcements_update_policy ON public.announcements
+  FOR UPDATE TO campusverse_app
+  USING (
+    public.app_is_super_admin()
+    OR public.app_current_global_role() = 'system_seed'
+    OR (
+      club_id IS NOT NULL
+      AND (
+        public.app_has_club_permission(club_id, 'PUBLISH_CLUB_ANNOUNCEMENTS')
+        OR public.app_has_club_permission(club_id, 'PUBLISH_EVENT_ANNOUNCEMENTS')
+        OR public.app_has_club_permission(club_id, 'MANAGE_EVENTS')
+      )
+    )
+  )
+  WITH CHECK (
+    public.app_is_super_admin()
+    OR public.app_current_global_role() = 'system_seed'
+    OR (
+      club_id IS NOT NULL
+      AND (
+        public.app_has_club_permission(club_id, 'PUBLISH_CLUB_ANNOUNCEMENTS')
+        OR public.app_has_club_permission(club_id, 'PUBLISH_EVENT_ANNOUNCEMENTS')
+        OR public.app_has_club_permission(club_id, 'MANAGE_EVENTS')
+      )
+    )
+  );
+
+-- announcement_read_receipts: scoped to owning user or super admin / system seed
 DROP POLICY IF EXISTS announcement_read_receipts_app_policy ON public.announcement_read_receipts;
-CREATE POLICY announcement_read_receipts_app_policy ON public.announcement_read_receipts
+DROP POLICY IF EXISTS announcement_read_receipts_policy ON public.announcement_read_receipts;
+CREATE POLICY announcement_read_receipts_policy ON public.announcement_read_receipts
   FOR ALL TO campusverse_app
-  USING (true)
-  WITH CHECK (true);
+  USING (
+    user_id = public.app_current_user_id()
+    OR public.app_is_super_admin()
+    OR public.app_current_global_role() = 'system_seed'
+  )
+  WITH CHECK (
+    user_id = public.app_current_user_id()
+    OR public.app_is_super_admin()
+    OR public.app_current_global_role() = 'system_seed'
+  );
 
+-- notification_outbox: restricted to super admin or background outbox/seed contexts
 DROP POLICY IF EXISTS notification_outbox_app_policy ON public.notification_outbox;
-CREATE POLICY notification_outbox_app_policy ON public.notification_outbox
+DROP POLICY IF EXISTS notification_outbox_policy ON public.notification_outbox;
+CREATE POLICY notification_outbox_policy ON public.notification_outbox
   FOR ALL TO campusverse_app
-  USING (true)
-  WITH CHECK (true);
+  USING (
+    public.app_is_super_admin()
+    OR public.app_current_global_role() IN ('system_seed', 'outbox_worker')
+  )
+  WITH CHECK (
+    public.app_is_super_admin()
+    OR public.app_current_global_role() IN ('system_seed', 'outbox_worker')
+  );
 
+-- notification_preferences: scoped to owning user or super admin / system seed
 DROP POLICY IF EXISTS notification_preferences_app_policy ON public.notification_preferences;
-CREATE POLICY notification_preferences_app_policy ON public.notification_preferences
+DROP POLICY IF EXISTS notification_preferences_policy ON public.notification_preferences;
+CREATE POLICY notification_preferences_policy ON public.notification_preferences
   FOR ALL TO campusverse_app
-  USING (true)
-  WITH CHECK (true);
+  USING (
+    user_id = public.app_current_user_id()
+    OR public.app_is_super_admin()
+    OR public.app_current_global_role() = 'system_seed'
+  )
+  WITH CHECK (
+    user_id = public.app_current_user_id()
+    OR public.app_is_super_admin()
+    OR public.app_current_global_role() = 'system_seed'
+  );
 
+-- push_subscriptions: scoped to owning user or super admin / system seed
 DROP POLICY IF EXISTS push_subscriptions_app_policy ON public.push_subscriptions;
-CREATE POLICY push_subscriptions_app_policy ON public.push_subscriptions
+DROP POLICY IF EXISTS push_subscriptions_policy ON public.push_subscriptions;
+CREATE POLICY push_subscriptions_policy ON public.push_subscriptions
   FOR ALL TO campusverse_app
-  USING (true)
-  WITH CHECK (true);
+  USING (
+    user_id = public.app_current_user_id()
+    OR public.app_is_super_admin()
+    OR public.app_current_global_role() = 'system_seed'
+  )
+  WITH CHECK (
+    user_id = public.app_current_user_id()
+    OR public.app_is_super_admin()
+    OR public.app_current_global_role() = 'system_seed'
+  );
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON
-  public.announcements,
-  public.announcement_read_receipts,
-  public.notification_outbox,
-  public.notification_preferences,
-  public.push_subscriptions
-TO campusverse_app;
+GRANT SELECT, INSERT, UPDATE ON public.announcements TO campusverse_app;
+GRANT SELECT, INSERT, DELETE ON public.announcement_read_receipts TO campusverse_app;
+GRANT SELECT, INSERT, UPDATE ON public.notification_preferences TO campusverse_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.push_subscriptions TO campusverse_app;
+GRANT SELECT, INSERT, UPDATE ON public.notification_outbox TO campusverse_app;

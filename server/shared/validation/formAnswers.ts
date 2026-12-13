@@ -8,6 +8,12 @@ import {BusinessRuleError, ValidationError} from '../errors/AppError.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^[+\d][\d\s().-]{6,20}$/;
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
 
 function isValidHttpUrl(value: string): boolean {
   try {
@@ -15,6 +21,86 @@ function isValidHttpUrl(value: string): boolean {
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
     return false;
+  }
+}
+
+function isAttachmentField(field: FormField): boolean {
+  const t = String(field.type || '').toLowerCase();
+  if (t === 'file' || t === 'image' || t === 'upload') return true;
+  const hay = `${field.id} ${field.label}`.toLowerCase();
+  return hay.includes('receipt') || hay.includes('qr') || hay.includes('attachment');
+}
+
+function validateAttachmentPayload(rawVal: FormAnswerValue): {
+  valid: boolean;
+  reason?: string;
+  sanitizedValue?: string;
+} {
+  if (typeof rawVal !== 'string' || !rawVal.trim()) {
+    return {valid: false, reason: 'Attachment is required'};
+  }
+
+  const trimmed = rawVal.trim();
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      fileName?: unknown;
+      mimeType?: unknown;
+      sizeBytes?: unknown;
+      storagePath?: unknown;
+      qrDecodedValue?: unknown;
+    };
+
+    if (!parsed || typeof parsed !== 'object') {
+      return {valid: false, reason: 'Invalid attachment metadata'};
+    }
+
+    const mimeType = typeof parsed.mimeType === 'string' ? parsed.mimeType.toLowerCase() : '';
+    if (!ALLOWED_ATTACHMENT_MIMES.has(mimeType)) {
+      return {valid: false, reason: 'Unsupported attachment file type'};
+    }
+
+    const sizeBytes = typeof parsed.sizeBytes === 'number' ? parsed.sizeBytes : 0;
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > 5 * 1024 * 1024) {
+      return {valid: false, reason: 'Attachment size is invalid or exceeds limit'};
+    }
+
+    if (parsed.storagePath !== undefined && parsed.storagePath !== null) {
+      if (typeof parsed.storagePath !== 'string') {
+        return {valid: false, reason: 'Invalid storage path'};
+      }
+      const sp = parsed.storagePath.trim();
+      if (
+        sp.includes('..') ||
+        sp.includes('\\') ||
+        sp.startsWith('/') ||
+        !sp.startsWith('events/')
+      ) {
+        return {valid: false, reason: 'Unsafe attachment storage path'};
+      }
+    }
+
+    return {
+      valid: true,
+      sanitizedValue: JSON.stringify({
+        fileName:
+          typeof parsed.fileName === 'string' && parsed.fileName.trim()
+            ? parsed.fileName.trim().slice(0, 120)
+            : 'attachment',
+        mimeType,
+        sizeBytes,
+        storagePath:
+          typeof parsed.storagePath === 'string' && parsed.storagePath.trim()
+            ? parsed.storagePath.trim()
+            : null,
+        qrDecodedValue:
+          typeof parsed.qrDecodedValue === 'string' && parsed.qrDecodedValue.trim()
+            ? parsed.qrDecodedValue.trim().slice(0, 512)
+            : null,
+        verificationStatus: 'pending_verification',
+      }),
+    };
+  } catch {
+    return {valid: false, reason: 'Invalid attachment payload format'};
   }
 }
 
@@ -68,6 +154,37 @@ export function validateFormSubmissionAnswers(
   for (const field of fields) {
     const rawVal = answers[field.id];
     const rules = field.validationRules || {};
+
+    if (isAttachmentField(field)) {
+      const hasAnyValue =
+        rawVal !== undefined &&
+        rawVal !== null &&
+        !(typeof rawVal === 'string' && rawVal.trim() === '');
+
+      if (!hasAnyValue) {
+        if (field.required) {
+          errors.push({
+            fieldId: field.id,
+            label: field.label,
+            reason: 'Attachment is required',
+          });
+        }
+        continue;
+      }
+
+      const check = validateAttachmentPayload(rawVal);
+      if (!check.valid || !check.sanitizedValue) {
+        errors.push({
+          fieldId: field.id,
+          label: field.label,
+          reason: check.reason || 'Invalid attachment',
+        });
+        continue;
+      }
+
+      sanitized[field.id] = check.sanitizedValue;
+      continue;
+    }
 
     if (field.type === 'checkbox') {
       const boolVal = rawVal === true;

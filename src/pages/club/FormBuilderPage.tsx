@@ -1,10 +1,11 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
   Eye,
+  Lock,
   Plus,
   Rocket,
   Save,
@@ -20,9 +21,11 @@ import {Card} from '../../components/ui/FormControls.tsx';
 import {useAuth} from '../../context/AuthContext.tsx';
 import {useToast} from '../../context/ToastContext.tsx';
 
-const CHOICE_TYPES: FormFieldType[] = ['select', 'radio', 'checkboxes'];
+type BuilderFieldType = FormFieldType | 'file';
 
-const FIELD_TYPE_OPTIONS: Array<{value: FormFieldType; label: string}> = [
+const CHOICE_TYPES: BuilderFieldType[] = ['select', 'radio', 'checkboxes'];
+
+const FIELD_TYPE_OPTIONS: Array<{value: BuilderFieldType; label: string}> = [
   {value: 'text', label: 'Short Text'},
   {value: 'textarea', label: 'Long Text'},
   {value: 'email', label: 'Email'},
@@ -33,7 +36,37 @@ const FIELD_TYPE_OPTIONS: Array<{value: FormFieldType; label: string}> = [
   {value: 'checkboxes', label: 'Multiple Checkboxes'},
   {value: 'checkbox', label: 'Single Checkbox'},
   {value: 'url', label: 'Website / Portfolio URL'},
+  {value: 'file', label: 'Receipt / QR Attachment'},
 ];
+
+function extractFormError(err: unknown, fallbackTitle: string, fallbackMessage: string) {
+  const anyErr = err as {
+    status?: number;
+    code?: string;
+    message?: string;
+    requestId?: string;
+    details?: {code?: string; title?: string; message?: string; requestId?: string};
+  } | null;
+
+  const details = anyErr?.details;
+  const code = details?.code || anyErr?.code;
+  if (code === 'EVENT_ALREADY_COMPLETED' || anyErr?.status === 409) {
+    return {
+      title: details?.title || 'Unable to update registration form',
+      message:
+        details?.message ||
+        anyErr?.message ||
+        'This event has already been completed. Registration forms for completed events cannot be updated or republished.',
+      requestId: details?.requestId || anyErr?.requestId,
+    };
+  }
+
+  return {
+    title: details?.title || fallbackTitle,
+    message: details?.message || anyErr?.message || fallbackMessage,
+    requestId: details?.requestId || anyErr?.requestId,
+  };
+}
 
 export const FormBuilderPage: React.FC = () => {
   const {activeClubId} = useAuth();
@@ -52,13 +85,23 @@ export const FormBuilderPage: React.FC = () => {
   const [formTitle, setFormTitle] = useState('');
   const [formDescription, setFormDescription] = useState('');
   const [mode, setMode] = useState<'builder' | 'preview'>('builder');
-  const [formActionError, setFormActionError] = useState<string | null>(null);
+  const [formActionError, setFormActionError] = useState<{
+    title: string;
+    message: string;
+    requestId?: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!selectedEventId && events.length > 0) {
       setSelectedEventId(events[0].id);
     }
   }, [events, selectedEventId]);
+
+  const selectedEvent = useMemo(
+    () => events.find((ev) => ev.id === selectedEventId) ?? null,
+    [events, selectedEventId],
+  );
+  const isEventCompleted = selectedEvent?.status === 'completed';
 
   const {data: form, isLoading: formLoading} = useQuery({
     queryKey: ['event-form', selectedEventId],
@@ -84,12 +127,16 @@ export const FormBuilderPage: React.FC = () => {
     onSuccess: async (saved) => {
       setFormActionError(null);
       await queryClient.invalidateQueries({queryKey: ['event-form', selectedEventId]});
-      toast.success(`Draft saved (v${saved.version})`);
+      toast.success(`Registration form draft saved (v${saved.version})`);
     },
     onError: (err) => {
-      const message = err instanceof Error ? err.message : 'Unable to save form draft';
-      setFormActionError(message);
-      toast.error('Failed to save form draft', message);
+      const parsed = extractFormError(
+        err,
+        'Unable to save registration form',
+        'Please review your form fields and try again.',
+      );
+      setFormActionError(parsed);
+      toast.error(parsed.title, parsed.message);
     },
   });
 
@@ -108,18 +155,23 @@ export const FormBuilderPage: React.FC = () => {
         queryClient.invalidateQueries({queryKey: ['event-form', selectedEventId, 'published']}),
       ]);
       toast.success(
-        `Published immutable snapshot v${snapshot.version}`,
-        'New student registrations will record answers against this locked version.',
+        `Published registration form snapshot v${snapshot.version}`,
+        'Student registrations will record answers against this published version.',
       );
     },
     onError: (err) => {
-      const message = err instanceof Error ? err.message : 'Unable to publish form';
-      setFormActionError(message);
-      toast.error('Failed to publish form', message);
+      const parsed = extractFormError(
+        err,
+        'Unable to publish registration form',
+        'Please review your form fields and try again.',
+      );
+      setFormActionError(parsed);
+      toast.error(parsed.title, parsed.message);
     },
   });
 
   const addField = () => {
+    if (isEventCompleted) return;
     setFields((prev) => [
       ...prev,
       {
@@ -133,10 +185,12 @@ export const FormBuilderPage: React.FC = () => {
   };
 
   const updateField = (idx: number, patch: Partial<FormField>) => {
+    if (isEventCompleted) return;
     setFields((prev) => prev.map((f, i) => (i === idx ? {...f, ...patch} : f)));
   };
 
   const moveField = (idx: number, dir: -1 | 1) => {
+    if (isEventCompleted) return;
     setFields((prev) => {
       const target = idx + dir;
       if (target < 0 || target >= prev.length) return prev;
@@ -148,6 +202,7 @@ export const FormBuilderPage: React.FC = () => {
   };
 
   const removeField = (idx: number) => {
+    if (isEventCompleted) return;
     setFields((prev) => prev.filter((_, i) => i !== idx));
   };
 
@@ -182,9 +237,12 @@ export const FormBuilderPage: React.FC = () => {
             )}
           </div>
           <p className="mt-1 text-sm text-slate-600">
-            Design 10-type intake schemas, save drafts, and publish immutable form snapshots (draft
-            v{form?.version || 1}
-            {publishedVersion > 0 ? ` · live student snapshot v${publishedVersion}` : ' · not yet published to students'}).
+            Configure registration fields, save drafts, and publish registration form snapshots
+            (draft v{form?.version || 1}
+            {publishedVersion > 0
+              ? ` · active student snapshot v${publishedVersion}`
+              : ' · not yet published to students'}
+            ).
           </p>
         </div>
 
@@ -212,14 +270,14 @@ export const FormBuilderPage: React.FC = () => {
             </button>
           </div>
 
-          <Button variant="outline" onClick={addField}>
+          <Button variant="outline" disabled={isEventCompleted} onClick={addField}>
             <Plus className="h-4 w-4" />
             Add Field
           </Button>
           <Button
             variant="outline"
             loading={saveMutation.isPending}
-            disabled={!selectedEventId || fields.length === 0}
+            disabled={isEventCompleted || !selectedEventId || fields.length === 0}
             onClick={() => saveMutation.mutate()}
           >
             <Save className="h-4 w-4" />
@@ -227,7 +285,7 @@ export const FormBuilderPage: React.FC = () => {
           </Button>
           <Button
             loading={publishMutation.isPending}
-            disabled={!selectedEventId || fields.length === 0}
+            disabled={isEventCompleted || !selectedEventId || fields.length === 0}
             onClick={() => publishMutation.mutate()}
           >
             <Rocket className="h-4 w-4" />
@@ -236,6 +294,22 @@ export const FormBuilderPage: React.FC = () => {
         </div>
       </div>
 
+      {isEventCompleted && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900"
+        >
+          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <div>
+            <p className="font-semibold">Registration form locked — event completed</p>
+            <p className="mt-0.5 text-amber-800">
+              This event has already been completed. Its registration form cannot be updated or
+              republished. Existing registrations and attachments remain preserved.
+            </p>
+          </div>
+        </div>
+      )}
+
       {formActionError && (
         <div
           role="alert"
@@ -243,8 +317,13 @@ export const FormBuilderPage: React.FC = () => {
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
           <div>
-            <p className="font-semibold">Form Update Error</p>
-            <p className="mt-0.5">{formActionError}</p>
+            <p className="font-semibold text-red-900">{formActionError.title}</p>
+            <p className="mt-0.5">{formActionError.message}</p>
+            {formActionError.requestId && (
+              <p className="mt-1 font-mono text-[10px] text-red-600">
+                Reference ID: {formActionError.requestId}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -273,9 +352,10 @@ export const FormBuilderPage: React.FC = () => {
             <label className="block text-xs font-medium text-slate-600">Form Title</label>
             <input
               type="text"
+              disabled={isEventCompleted}
               value={formTitle}
               onChange={(e) => setFormTitle(e.target.value)}
-              className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-900"
+              className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-50"
             />
           </div>
           <div>
@@ -284,10 +364,11 @@ export const FormBuilderPage: React.FC = () => {
             </label>
             <input
               type="text"
+              disabled={isEventCompleted}
               value={formDescription}
               onChange={(e) => setFormDescription(e.target.value)}
               placeholder="Guidelines shown to registering students..."
-              className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-900"
+              className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-50"
             />
           </div>
         </div>
@@ -301,332 +382,355 @@ export const FormBuilderPage: React.FC = () => {
             <h2 className="font-display text-lg font-semibold text-slate-900">{formTitle}</h2>
             {formDescription && <p className="mt-1 text-xs text-slate-600">{formDescription}</p>}
           </div>
-          {fields.map((field) => (
-            <div key={field.id} className="space-y-1.5">
-              {field.type === 'checkbox' ? (
-                <label className="flex items-start gap-2 text-xs text-slate-800">
-                  <input type="checkbox" disabled className="mt-0.5" />
-                  <span>
-                    {field.label}
-                    {field.required ? ' *' : ''}
-                  </span>
-                </label>
-              ) : (
-                <>
-                  <label className="block text-xs font-medium text-slate-800">
-                    {field.label}
-                    {field.required ? ' *' : ''}
+          {fields.map((field) => {
+            const fType = field.type as BuilderFieldType;
+            return (
+              <div key={field.id} className="space-y-1.5">
+                {fType === 'checkbox' ? (
+                  <label className="flex items-start gap-2 text-xs text-slate-800">
+                    <input type="checkbox" disabled className="mt-0.5" />
+                    <span>
+                      {field.label}
+                      {field.required ? ' *' : ''}
+                    </span>
                   </label>
-                  {field.description && (
-                    <p className="text-[11px] text-slate-500">{field.description}</p>
-                  )}
-                  {field.type === 'textarea' ? (
-                    <textarea
-                      disabled
-                      rows={2}
-                      placeholder={field.placeholder}
-                      className="block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-                    />
-                  ) : field.type === 'select' ? (
-                    <select
-                      disabled
-                      className="block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-                    >
-                      {(field.options || []).map((opt) => (
-                        <option key={opt}>{opt}</option>
-                      ))}
-                    </select>
-                  ) : field.type === 'radio' ? (
-                    <div className="space-y-1">
-                      {(field.options || []).map((opt) => (
-                        <label key={opt} className="flex items-center gap-2 text-xs text-slate-700">
-                          <input type="radio" disabled name={`preview-${field.id}`} />
-                          <span>{opt}</span>
-                        </label>
-                      ))}
-                    </div>
-                  ) : field.type === 'checkboxes' ? (
-                    <div className="space-y-1">
-                      {(field.options || []).map((opt) => (
-                        <label key={opt} className="flex items-center gap-2 text-xs text-slate-700">
-                          <input type="checkbox" disabled />
-                          <span>{opt}</span>
-                        </label>
-                      ))}
-                    </div>
-                  ) : (
-                    <input
-                      disabled
-                      type={field.type === 'number' ? 'number' : 'text'}
-                      placeholder={field.placeholder}
-                      className="block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-                    />
-                  )}
-                </>
-              )}
-            </div>
-          ))}
+                ) : (
+                  <>
+                    <label className="block text-xs font-medium text-slate-800">
+                      {field.label}
+                      {field.required ? ' *' : ''}
+                    </label>
+                    {field.description && (
+                      <p className="text-[11px] text-slate-500">{field.description}</p>
+                    )}
+                    {fType === 'file' ? (
+                      <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 text-xs text-slate-500">
+                        Attachment upload (JPG, PNG, WebP, or PDF · max 5 MB)
+                      </div>
+                    ) : fType === 'textarea' ? (
+                      <textarea
+                        disabled
+                        rows={2}
+                        placeholder={field.placeholder}
+                        className="block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                      />
+                    ) : fType === 'select' ? (
+                      <select
+                        disabled
+                        className="block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                      >
+                        {(field.options || []).map((opt) => (
+                          <option key={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    ) : fType === 'radio' ? (
+                      <div className="space-y-1">
+                        {(field.options || []).map((opt) => (
+                          <label key={opt} className="flex items-center gap-2 text-xs text-slate-700">
+                            <input type="radio" disabled name={`preview-${field.id}`} />
+                            <span>{opt}</span>
+                          </label>
+                        ))}
+                      </div>
+                    ) : fType === 'checkboxes' ? (
+                      <div className="space-y-1">
+                        {(field.options || []).map((opt) => (
+                          <label key={opt} className="flex items-center gap-2 text-xs text-slate-700">
+                            <input type="checkbox" disabled />
+                            <span>{opt}</span>
+                          </label>
+                        ))}
+                      </div>
+                    ) : (
+                      <input
+                        disabled
+                        type={fType === 'number' ? 'number' : 'text'}
+                        placeholder={field.placeholder}
+                        className="block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })}
         </Card>
       ) : (
         <div className="space-y-3">
-          {fields.map((field, idx) => (
-            <Card key={field.id} className="p-5 space-y-3">
-              <div className="grid gap-4 sm:grid-cols-12 sm:items-end">
-                <div className="sm:col-span-4">
-                  <label className="block text-xs font-medium text-slate-700">Field Label</label>
-                  <input
-                    type="text"
-                    value={field.label}
-                    onChange={(e) => updateField(idx, {label: e.target.value})}
-                    className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-900"
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <label className="block text-xs font-medium text-slate-700">Field Type</label>
-                  <select
-                    value={field.type}
-                    onChange={(e) => {
-                      const nextType = e.target.value as FormFieldType;
-                      updateField(idx, {
-                        type: nextType,
-                        options:
-                          CHOICE_TYPES.includes(nextType) && !field.options?.length
-                            ? ['Option A', 'Option B']
-                            : field.options,
-                      });
-                    }}
-                    className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-900"
-                  >
-                    {FIELD_TYPE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer py-2">
+          {fields.map((field, idx) => {
+            const fType = field.type as BuilderFieldType;
+            return (
+              <Card key={field.id} className="p-5 space-y-3">
+                <div className="grid gap-4 sm:grid-cols-12 sm:items-end">
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs font-medium text-slate-700">Field Label</label>
                     <input
-                      type="checkbox"
-                      checked={field.required}
-                      onChange={(e) => updateField(idx, {required: e.target.checked})}
+                      type="text"
+                      disabled={isEventCompleted}
+                      value={field.label}
+                      onChange={(e) => updateField(idx, {label: e.target.value})}
+                      className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-50"
                     />
-                    Required
-                  </label>
-                </div>
-                <div className="sm:col-span-3 flex justify-end gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={idx === 0}
-                    aria-label="Move field up"
-                    onClick={() => moveField(idx, -1)}
-                  >
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={idx === fields.length - 1}
-                    aria-label="Move field down"
-                    onClick={() => moveField(idx, 1)}
-                  >
-                    <ArrowDown className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={fields.length <= 1}
-                    onClick={() => removeField(idx)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-red-600" />
-                  </Button>
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600">
-                    Helper Description (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={field.description || ''}
-                    onChange={(e) => updateField(idx, {description: e.target.value})}
-                    placeholder="Shown below the field label"
-                    className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-800"
-                  />
-                </div>
-                {field.type !== 'checkbox' &&
-                  field.type !== 'radio' &&
-                  field.type !== 'checkboxes' && (
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600">
-                        Placeholder
-                      </label>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs font-medium text-slate-700">Field Type</label>
+                    <select
+                      disabled={isEventCompleted}
+                      value={fType}
+                      onChange={(e) => {
+                        const nextType = e.target.value as BuilderFieldType;
+                        updateField(idx, {
+                          type: nextType as FormFieldType,
+                          options:
+                            CHOICE_TYPES.includes(nextType) && !field.options?.length
+                              ? ['Option A', 'Option B']
+                              : field.options,
+                        });
+                      }}
+                      className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-50"
+                    >
+                      {FIELD_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer py-2">
                       <input
-                        type="text"
-                        value={field.placeholder || ''}
-                        onChange={(e) => updateField(idx, {placeholder: e.target.value})}
-                        className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-800"
+                        type="checkbox"
+                        disabled={isEventCompleted}
+                        checked={field.required}
+                        onChange={(e) => updateField(idx, {required: e.target.checked})}
                       />
-                    </div>
-                  )}
-              </div>
-
-              {CHOICE_TYPES.includes(field.type) && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-600">
-                    Choice Options (comma-separated)
-                  </label>
-                  <input
-                    type="text"
-                    value={(field.options || []).join(', ')}
-                    onChange={(e) =>
-                      updateField(idx, {
-                        options: e.target.value
-                          .split(',')
-                          .map((s) => s.trim())
-                          .filter(Boolean),
-                      })
-                    }
-                    className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-800"
-                  />
+                      Required
+                    </label>
+                  </div>
+                  <div className="sm:col-span-3 flex justify-end gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={isEventCompleted || idx === 0}
+                      aria-label="Move field up"
+                      onClick={() => moveField(idx, -1)}
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={isEventCompleted || idx === fields.length - 1}
+                      aria-label="Move field down"
+                      onClick={() => moveField(idx, 1)}
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={isEventCompleted || fields.length <= 1}
+                      onClick={() => removeField(idx)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-red-600" />
+                    </Button>
+                  </div>
                 </div>
-              )}
 
-              {(field.type === 'text' ||
-                field.type === 'textarea' ||
-                field.type === 'email' ||
-                field.type === 'phone' ||
-                field.type === 'url' ||
-                field.type === 'number') && (
-                <div className="space-y-3 border-t border-slate-100 pt-3">
-                  {field.type === 'number' ? (
-                    <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600">
+                      Helper Description (optional)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isEventCompleted}
+                      value={field.description || ''}
+                      onChange={(e) => updateField(idx, {description: e.target.value})}
+                      placeholder="Shown below the field label"
+                      className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-800 disabled:bg-slate-50"
+                    />
+                  </div>
+                  {fType !== 'checkbox' &&
+                    fType !== 'radio' &&
+                    fType !== 'checkboxes' &&
+                    fType !== 'file' && (
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-600">
-                          Min Value
-                        </label>
-                        <input
-                          type="number"
-                          value={field.validationRules?.min ?? ''}
-                          onChange={(e) =>
-                            updateField(idx, {
-                              validationRules: {
-                                ...field.validationRules,
-                                min: e.target.value ? Number(e.target.value) : undefined,
-                              },
-                            })
-                          }
-                          className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600">
-                          Max Value
-                        </label>
-                        <input
-                          type="number"
-                          value={field.validationRules?.max ?? ''}
-                          onChange={(e) =>
-                            updateField(idx, {
-                              validationRules: {
-                                ...field.validationRules,
-                                max: e.target.value ? Number(e.target.value) : undefined,
-                              },
-                            })
-                          }
-                          className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      {(field.type === 'text' || field.type === 'textarea') && (
-                        <>
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-600">
-                              Min Length
-                            </label>
-                            <input
-                              type="number"
-                              value={field.validationRules?.minLength ?? ''}
-                              onChange={(e) =>
-                                updateField(idx, {
-                                  validationRules: {
-                                    ...field.validationRules,
-                                    minLength: e.target.value ? Number(e.target.value) : undefined,
-                                  },
-                                })
-                              }
-                              className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-600">
-                              Max Length
-                            </label>
-                            <input
-                              type="number"
-                              value={field.validationRules?.maxLength ?? ''}
-                              onChange={(e) =>
-                                updateField(idx, {
-                                  validationRules: {
-                                    ...field.validationRules,
-                                    maxLength: e.target.value ? Number(e.target.value) : undefined,
-                                  },
-                                })
-                              }
-                              className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
-                            />
-                          </div>
-                        </>
-                      )}
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600">
-                          Regex Pattern (optional)
+                        <label className="block text-xs font-medium text-slate-600">
+                          Placeholder
                         </label>
                         <input
                           type="text"
-                          value={field.validationRules?.pattern ?? ''}
-                          placeholder="e.g. ^[A-Z0-9]{6,10}$"
-                          onChange={(e) =>
-                            updateField(idx, {
-                              validationRules: {
-                                ...field.validationRules,
-                                pattern: e.target.value || undefined,
-                              },
-                            })
-                          }
-                          className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 font-mono text-xs"
+                          disabled={isEventCompleted}
+                          value={field.placeholder || ''}
+                          onChange={(e) => updateField(idx, {placeholder: e.target.value})}
+                          className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-800 disabled:bg-slate-50"
                         />
                       </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600">
-                          Regex Error Message (optional)
-                        </label>
-                        <input
-                          type="text"
-                          value={field.validationRules?.patternMessage ?? ''}
-                          placeholder="e.g. Enter a valid 8-char student code"
-                          onChange={(e) =>
-                            updateField(idx, {
-                              validationRules: {
-                                ...field.validationRules,
-                                patternMessage: e.target.value || undefined,
-                              },
-                            })
-                          }
-                          className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
-                        />
-                      </div>
-                    </div>
-                  )}
+                    )}
                 </div>
-              )}
-            </Card>
-          ))}
+
+                {CHOICE_TYPES.includes(fType) && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600">
+                      Choice Options (comma-separated)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isEventCompleted}
+                      value={(field.options || []).join(', ')}
+                      onChange={(e) =>
+                        updateField(idx, {
+                          options: e.target.value
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-800 disabled:bg-slate-50"
+                    />
+                  </div>
+                )}
+
+                {(fType === 'text' ||
+                  fType === 'textarea' ||
+                  fType === 'email' ||
+                  fType === 'phone' ||
+                  fType === 'url' ||
+                  fType === 'number') && (
+                  <div className="space-y-3 border-t border-slate-100 pt-3">
+                    {fType === 'number' ? (
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600">
+                            Min Value
+                          </label>
+                          <input
+                            type="number"
+                            disabled={isEventCompleted}
+                            value={field.validationRules?.min ?? ''}
+                            onChange={(e) =>
+                              updateField(idx, {
+                                validationRules: {
+                                  ...field.validationRules,
+                                  min: e.target.value ? Number(e.target.value) : undefined,
+                                },
+                              })
+                            }
+                            className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs disabled:bg-slate-50"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600">
+                            Max Value
+                          </label>
+                          <input
+                            type="number"
+                            disabled={isEventCompleted}
+                            value={field.validationRules?.max ?? ''}
+                            onChange={(e) =>
+                              updateField(idx, {
+                                validationRules: {
+                                  ...field.validationRules,
+                                  max: e.target.value ? Number(e.target.value) : undefined,
+                                },
+                              })
+                            }
+                            className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs disabled:bg-slate-50"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {(fType === 'text' || fType === 'textarea') && (
+                          <>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                Min Length
+                              </label>
+                              <input
+                                type="number"
+                                disabled={isEventCompleted}
+                                value={field.validationRules?.minLength ?? ''}
+                                onChange={(e) =>
+                                  updateField(idx, {
+                                    validationRules: {
+                                      ...field.validationRules,
+                                      minLength: e.target.value ? Number(e.target.value) : undefined,
+                                    },
+                                  })
+                                }
+                                className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs disabled:bg-slate-50"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                Max Length
+                              </label>
+                              <input
+                                type="number"
+                                disabled={isEventCompleted}
+                                value={field.validationRules?.maxLength ?? ''}
+                                onChange={(e) =>
+                                  updateField(idx, {
+                                    validationRules: {
+                                      ...field.validationRules,
+                                      maxLength: e.target.value ? Number(e.target.value) : undefined,
+                                    },
+                                  })
+                                }
+                                className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs disabled:bg-slate-50"
+                              />
+                            </div>
+                          </>
+                        )}
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600">
+                            Regex Pattern (optional)
+                          </label>
+                          <input
+                            type="text"
+                            disabled={isEventCompleted}
+                            value={field.validationRules?.pattern ?? ''}
+                            placeholder="e.g. ^[A-Z0-9]{6,10}$"
+                            onChange={(e) =>
+                              updateField(idx, {
+                                validationRules: {
+                                  ...field.validationRules,
+                                  pattern: e.target.value || undefined,
+                                },
+                              })
+                            }
+                            className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 font-mono text-xs disabled:bg-slate-50"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600">
+                            Regex Error Message (optional)
+                          </label>
+                          <input
+                            type="text"
+                            disabled={isEventCompleted}
+                            value={field.validationRules?.patternMessage ?? ''}
+                            placeholder="e.g. Enter a valid 8-char student code"
+                            onChange={(e) =>
+                              updateField(idx, {
+                                validationRules: {
+                                  ...field.validationRules,
+                                  patternMessage: e.target.value || undefined,
+                                },
+                              })
+                            }
+                            className="mt-1 block w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs disabled:bg-slate-50"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </Card>
+            );
+          })}
         </div>
       )}
     </div>

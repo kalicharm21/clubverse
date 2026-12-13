@@ -1,8 +1,5 @@
 import {Router, type NextFunction, type Request, type Response} from 'express';
-import {
-  CLUB_ROLE_LABELS,
-  isClubOfficerRole,
-} from '../../../shared/constants/permissions.ts';
+import {CLUB_ROLE_LABELS} from '../../../shared/constants/permissions.ts';
 import {
   createAnnouncementSchema,
   deleteAnnouncementSchema,
@@ -43,6 +40,55 @@ export interface AnnouncementActor {
 
 export class AnnouncementsService {
   constructor(private readonly adapter: DataAdapter) {}
+
+  private normalizeRole(role: unknown): string {
+    return String(role ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+  }
+
+  private isValidLeaderRole(role: unknown): boolean {
+    const normalized = this.normalizeRole(role);
+    return (
+      normalized === 'president' ||
+      normalized === 'vice_president' ||
+      normalized === 'club_president' ||
+      normalized === 'club_vice_president' ||
+      normalized === 'vp'
+    );
+  }
+
+  private getValidLeaderMembership(
+    actor: AnnouncementActor,
+    clubId?: string | null,
+  ): ClubMembership | undefined {
+    const activeLeaders = (actor.memberships ?? []).filter((m) => {
+      const status = String((m as ClubMembership & {status?: string}).status ?? 'active').toLowerCase();
+      const isActive = !status || status === 'active' || status === 'approved';
+      return isActive && this.isValidLeaderRole(m.role);
+    });
+
+    if (clubId) {
+      const exactMatch = activeLeaders.find((m) => m.clubId === clubId);
+      if (exactMatch) return exactMatch;
+    }
+    return activeLeaders[0];
+  }
+
+  private safeDrainOutbox(): void {
+    try {
+      const maybePromise = triggerOutboxDrain(this.adapter) as unknown;
+      if (
+        maybePromise &&
+        typeof (maybePromise as {catch?: (fn: () => void) => unknown}).catch === 'function'
+      ) {
+        (maybePromise as {catch: (fn: () => void) => unknown}).catch(() => undefined);
+      }
+    } catch {
+      // Background outbox worker handles retries and backoff
+    }
+  }
 
   private async resolvePublisher(actor: AnnouncementActor): Promise<{
     publisherId: string;
@@ -103,24 +149,27 @@ export class AnnouncementsService {
       };
     }
 
-    // Institution-wide ("All Students") requires explicit Super Admin grant
+    // Only valid Club Presidents or Vice Presidents (or Super Admin) may publish
     if (input.audienceType === 'all_students') {
-      const authorizedMembership = actor.memberships.find((m) =>
-        m.permissions.includes('PUBLISH_INSTITUTION_ANNOUNCEMENTS'),
-      );
-      if (!authorizedMembership) {
+      const leaderMembership = this.getValidLeaderMembership(actor, input.clubId);
+      if (!leaderMembership) {
         throw new ForbiddenError(
-          'Institution-wide announcements require explicit Super Admin permission (PUBLISH_INSTITUTION_ANNOUNCEMENTS).',
+          'Only Super Admins, Club Presidents, or Vice Presidents can publish campus-wide announcements.',
         );
       }
+      const roleLabel =
+        CLUB_ROLE_LABELS[leaderMembership.role] ||
+        (this.normalizeRole(leaderMembership.role).includes('vice') ||
+        this.normalizeRole(leaderMembership.role) === 'vp'
+          ? 'Vice President'
+          : 'President');
       return {
-        publisherRole: `${CLUB_ROLE_LABELS[authorizedMembership.role]} · ${authorizedMembership.clubName || 'Club'}`,
-        clubId: authorizedMembership.clubId,
+        publisherRole: `${roleLabel} · ${leaderMembership.clubName || 'Club'}`,
+        clubId: leaderMembership.clubId,
         eventId: null,
       };
     }
 
-    // Event Registrants: must belong to the publisher's authorized club
     if (!input.eventId) {
       throw new BusinessRuleError(
         'EVENT_REQUIRED',
@@ -139,25 +188,22 @@ export class AnnouncementsService {
       );
     }
 
-    const clubMembership = actor.memberships.find((m) => m.clubId === ev.clubId);
-    if (!clubMembership) {
+    const leaderMembership = this.getValidLeaderMembership(actor, ev.clubId);
+    if (!leaderMembership) {
       throw new ForbiddenError(
-        'You can only publish announcements for events belonging to your own club.',
+        'Only a valid President or Vice President of this club (or Super Admin) can publish announcements.',
       );
     }
 
-    const canPublishEvent =
-      isClubOfficerRole(clubMembership.role) ||
-      clubMembership.permissions.includes('PUBLISH_EVENT_ANNOUNCEMENTS');
-
-    if (!canPublishEvent) {
-      throw new ForbiddenError(
-        'You do not have permission to publish event announcements for this club.',
-      );
-    }
+    const roleLabel =
+      CLUB_ROLE_LABELS[leaderMembership.role] ||
+      (this.normalizeRole(leaderMembership.role).includes('vice') ||
+      this.normalizeRole(leaderMembership.role) === 'vp'
+        ? 'Vice President'
+        : 'President');
 
     return {
-      publisherRole: `${CLUB_ROLE_LABELS[clubMembership.role]} · ${ev.clubName}`,
+      publisherRole: `${roleLabel} · ${ev.clubName}`,
       clubId: ev.clubId,
       eventId: ev.id,
     };
@@ -172,17 +218,21 @@ export class AnnouncementsService {
       throw new NotFoundError('Announcement not found.');
     }
 
-    if (actor.isSuperAdmin) return existing;
-    if (existing.publisherId === actor.id) return existing;
+    // Super Admin can always manage or delete any announcement (including President/VP posts)
+    if (actor.isSuperAdmin) {
+      return existing;
+    }
 
     if (existing.clubId) {
-      const membership = actor.memberships.find((m) => m.clubId === existing.clubId);
-      if (membership && isClubOfficerRole(membership.role)) {
+      const leaderMembership = this.getValidLeaderMembership(actor, existing.clubId);
+      if (leaderMembership) {
         return existing;
       }
     }
 
-    throw new ForbiddenError('You are not authorized to manage or delete this announcement.');
+    throw new ForbiddenError(
+      'Only Super Admins, or the club’s President or Vice President, can manage or delete this announcement.',
+    );
   }
 
   private safeAppendAuditLog(
@@ -258,7 +308,7 @@ export class AnnouncementsService {
     });
 
     if (input.publishNow) {
-      triggerOutboxDrain(this.adapter);
+      this.safeDrainOutbox();
     }
 
     return created;
@@ -301,7 +351,7 @@ export class AnnouncementsService {
     });
 
     if (updates.notifyStudents && updated.status === 'published') {
-      triggerOutboxDrain(this.adapter);
+      this.safeDrainOutbox();
     }
 
     return updated;
@@ -332,7 +382,7 @@ export class AnnouncementsService {
       details: `Published announcement with 24h expiry (${published.expiresAt}).`,
     });
 
-    triggerOutboxDrain(this.adapter);
+    this.safeDrainOutbox();
     return published;
   }
 

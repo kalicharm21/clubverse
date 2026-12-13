@@ -58,6 +58,16 @@ export class ApiClientError extends Error {
   }
 }
 
+export type UploadedRegistrationAttachment = {
+  bucket: string;
+  storagePath: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: 'receipt' | 'qr';
+  verificationStatus: 'pending_verification';
+};
+
 export class ApiDataAdapter implements ClientDataAdapter {
   private authToken: string | null = null;
 
@@ -552,6 +562,35 @@ export class ApiDataAdapter implements ClientDataAdapter {
     return this.request<EventFormVersion>(`/events/${encodeURIComponent(eventId)}/form${query}`);
   }
 
+  async uploadRegistrationAttachment(input: {
+    eventId: string;
+    fieldId: string;
+    kind: 'receipt' | 'qr';
+    file: File;
+  }): Promise<UploadedRegistrationAttachment> {
+    const arrayBuf = await input.file.arrayBuffer();
+    const bytes = new Uint8Array(arrayBuf);
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    const base64Data = btoa(binary);
+
+    return this.request<UploadedRegistrationAttachment>(
+      `/events/${encodeURIComponent(input.eventId)}/registrations/attachments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fieldId: input.fieldId,
+          kind: input.kind,
+          fileName: input.file.name,
+          mimeType: input.file.type,
+          base64Data,
+        }),
+      },
+    );
+  }
+
   submitRegistration(eventId: string, answers: Record<string, FormAnswerValue>) {
     return this.request<Registration>(`/events/${encodeURIComponent(eventId)}/registrations`, {
       method: 'POST',
@@ -987,6 +1026,25 @@ export class ApiDataAdapter implements ClientDataAdapter {
 
   listAdminReports() {
     return this.request<EventReport[]>('/admin/reports');
+  }
+
+  getHallOfFameStatus() {
+    return this.request<{
+      selectionOpen: boolean;
+      finalRankingsPublished: boolean;
+      updatedAt?: string;
+    }>('/hall-of-fame/status');
+  }
+
+  toggleHallOfFameSelection(selectionOpen: boolean) {
+    return this.request<{
+      selectionOpen: boolean;
+      finalRankingsPublished: boolean;
+      updatedAt?: string;
+    }>('/admin/hall-of-fame/toggle', {
+      method: 'PATCH',
+      body: JSON.stringify({selectionOpen}),
+    });
   }
 
   reviewAdminReport(

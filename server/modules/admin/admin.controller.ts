@@ -105,6 +105,35 @@ export class AdminController {
     }
   };
 
+  hallOfFameStatus = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const status = await this.service.getHallOfFameStatus();
+      sendSuccess(res, status);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  toggleHallOfFameSelection = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const selectionOpen = Boolean(req.body?.selectionOpen);
+      const actor = req.auth?.user
+        ? {
+            id: req.auth.user.id,
+            name: req.auth.user.name || req.auth.user.email || 'Super Admin',
+          }
+        : undefined;
+      const status = await this.service.toggleHallOfFameSelection(selectionOpen, actor);
+      sendSuccess(res, status);
+    } catch (error) {
+      next(error);
+    }
+  };
+
   exportReportsCsv = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const {filename, csv} = await this.service.exportReportsCsv();

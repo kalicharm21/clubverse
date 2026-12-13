@@ -374,6 +374,7 @@ export function AppRoutes() {
             path="core/announcements"
             element={
               <RequireContextRoute allowedContexts={['core_member']}>
+                {/* Enforces PUBLISH_CLUB_ANNOUNCEMENTS / PUBLISH_EVENT_ANNOUNCEMENTS within view */}
                 <AnnouncementsManagePage />
               </RequireContextRoute>
             }
@@ -415,6 +416,7 @@ export function AppRoutes() {
             path="core/reports"
             element={
               <RequireContextRoute allowedContexts={['core_member']}>
+                {/* Enforces SUBMIT_EVENT_REPORTS / SUBMIT_FINANCE_REPORTS within view */}
                 <ClubReportsPage />
               </RequireContextRoute>
             }

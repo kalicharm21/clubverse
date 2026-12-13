@@ -48,6 +48,12 @@ import {UsersRepository} from '../db/repositories/users.repository.ts';
 import {BusinessRuleError} from '../shared/errors/AppError.ts';
 import type {DataAdapter, OutboxBatchResult, ResolvedAuthContext} from './DataAdapter.ts';
 
+export type HallOfFameLockState = {
+  selectionOpen: boolean;
+  finalRankingsPublished: boolean;
+  updatedAt?: string;
+};
+
 export class PostgresDataAdapter implements DataAdapter {
   private readonly usersRepo = new UsersRepository();
   private readonly clubsRepo = new ClubsRepository();
@@ -341,6 +347,39 @@ export class PostgresDataAdapter implements DataAdapter {
   // Hall of Fame
   getHallOfFame(): Promise<HallOfFameEntry[]> {
     return this.clubsRepo.getHallOfFame();
+  }
+
+  getHallOfFameStatus(): Promise<HallOfFameLockState> {
+    const repo = this.clubsRepo as unknown as {
+      getHallOfFameStatus?: () => Promise<HallOfFameLockState>;
+    };
+    if (typeof repo.getHallOfFameStatus === 'function') {
+      return repo.getHallOfFameStatus();
+    }
+    return Promise.resolve({
+      selectionOpen: true,
+      finalRankingsPublished: false,
+    });
+  }
+
+  toggleHallOfFameSelection(
+    selectionOpen: boolean,
+    actor?: {id: string; name: string},
+  ): Promise<HallOfFameLockState> {
+    const repo = this.clubsRepo as unknown as {
+      toggleHallOfFameSelection?: (
+        open: boolean,
+        actor?: {id: string; name: string},
+      ) => Promise<HallOfFameLockState>;
+    };
+    if (typeof repo.toggleHallOfFameSelection === 'function') {
+      return repo.toggleHallOfFameSelection(selectionOpen, actor);
+    }
+    return Promise.resolve({
+      selectionOpen,
+      finalRankingsPublished: !selectionOpen,
+      updatedAt: new Date().toISOString(),
+    });
   }
 
   // Events

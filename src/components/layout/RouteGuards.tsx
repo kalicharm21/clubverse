@@ -26,6 +26,7 @@ export const RequireContextRoute: React.FC<{
   children: React.ReactNode;
 }> = ({allowedContexts, requiredPermission, children}) => {
   const {isAuthenticated, isInitializing, activeContext, hasPermission} = useAuth();
+  const location = useLocation();
 
   if (isInitializing) {
     return (
@@ -35,7 +36,7 @@ export const RequireContextRoute: React.FC<{
     );
   }
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" state={{from: location.pathname}} replace />;
   }
   if (!allowedContexts.includes(activeContext)) {
     return <Navigate to="/unauthorized" replace />;

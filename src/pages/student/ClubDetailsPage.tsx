@@ -7,6 +7,7 @@ import {
   Globe,
   Instagram,
   Linkedin,
+  Lock,
   Mail,
   MapPin,
   UserMinus,
@@ -38,6 +39,13 @@ export const ClubDetailsPage: React.FC = () => {
     enabled: Boolean(clubId),
   });
 
+  const {data: hofStatus} = useQuery({
+    queryKey: ['hall-of-fame-status'],
+    queryFn: () => apiClient.getHallOfFameStatus(),
+  });
+
+  const isSelectionClosed = hofStatus ? !hofStatus.selectionOpen : false;
+
   const followMutation = useMutation({
     mutationFn: () => apiClient.followClub(club!.id),
     onSuccess: async () => {
@@ -48,6 +56,7 @@ export const ClubDetailsPage: React.FC = () => {
         queryClient.invalidateQueries({queryKey: ['clubs']}),
         queryClient.invalidateQueries({queryKey: ['clubs-paginated']}),
         queryClient.invalidateQueries({queryKey: ['hall-of-fame']}),
+        queryClient.invalidateQueries({queryKey: ['hall-of-fame-status']}),
         queryClient.invalidateQueries({queryKey: ['followed-clubs']}),
       ]);
       toast.success(`Now following ${club?.name}`);
@@ -69,6 +78,7 @@ export const ClubDetailsPage: React.FC = () => {
         queryClient.invalidateQueries({queryKey: ['clubs']}),
         queryClient.invalidateQueries({queryKey: ['clubs-paginated']}),
         queryClient.invalidateQueries({queryKey: ['hall-of-fame']}),
+        queryClient.invalidateQueries({queryKey: ['hall-of-fame-status']}),
         queryClient.invalidateQueries({queryKey: ['followed-clubs']}),
       ]);
       toast.info(`Unfollowed ${club?.name}`);
@@ -102,7 +112,24 @@ export const ClubDetailsPage: React.FC = () => {
         Back to Explore Clubs
       </Link>
 
-      {followError && (
+      {isSelectionClosed && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900"
+        >
+          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <div>
+            <p className="font-semibold">Club selection is currently closed by the institution.</p>
+            <p className="mt-0.5 text-amber-800">
+              {isFollowing
+                ? 'Your current club selection is preserved. Unfollowing or switching clubs is disabled until the selection window reopens.'
+                : 'Following or changing clubs is currently disabled while Hall of Fame rankings are locked.'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {followError && !isSelectionClosed && (
         <div
           role="alert"
           className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900"
@@ -150,19 +177,43 @@ export const ClubDetailsPage: React.FC = () => {
             {isFollowing ? (
               <Button
                 variant="outline"
+                disabled={isSelectionClosed}
                 loading={unfollowMutation.isPending}
-                onClick={() => unfollowMutation.mutate()}
+                onClick={() => {
+                  if (!isSelectionClosed) unfollowMutation.mutate();
+                }}
               >
-                <UserMinus className="h-4 w-4" />
-                Unfollow Club
+                {isSelectionClosed ? (
+                  <>
+                    <Lock className="h-4 w-4" />
+                    Following (Locked)
+                  </>
+                ) : (
+                  <>
+                    <UserMinus className="h-4 w-4" />
+                    Unfollow Club
+                  </>
+                )}
               </Button>
             ) : (
               <Button
+                disabled={isSelectionClosed}
                 loading={followMutation.isPending}
-                onClick={() => followMutation.mutate()}
+                onClick={() => {
+                  if (!isSelectionClosed) followMutation.mutate();
+                }}
               >
-                <UserPlus className="h-4 w-4" />
-                Follow Club
+                {isSelectionClosed ? (
+                  <>
+                    <Lock className="h-4 w-4" />
+                    Selection Closed
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="h-4 w-4" />
+                    Follow Club
+                  </>
+                )}
               </Button>
             )}
           </div>

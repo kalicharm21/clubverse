@@ -18,8 +18,80 @@ import {
   rupeesToMinorUnits,
 } from '../../shared/utils/crypto.ts';
 
+export type HallOfFameAdminStatus = {
+  selectionOpen: boolean;
+  finalRankingsPublished: boolean;
+  updatedAt?: string;
+  updatedByName?: string | null;
+  previousSelectionOpen?: boolean;
+};
+
+type HallOfFameAdapterMethods = DataAdapter & {
+  getHallOfFameStatus?: () => Promise<HallOfFameAdminStatus>;
+  toggleHallOfFameSelection?: (
+    selectionOpen: boolean,
+    actor?: {id: string; name: string},
+  ) => Promise<HallOfFameAdminStatus>;
+};
+
 export class AdminService {
   constructor(private readonly adapter: DataAdapter) {}
+
+  async getHallOfFameStatus(): Promise<HallOfFameAdminStatus> {
+    const ext = this.adapter as HallOfFameAdapterMethods;
+    if (typeof ext.getHallOfFameStatus === 'function') {
+      return ext.getHallOfFameStatus();
+    }
+    return {
+      selectionOpen: true,
+      finalRankingsPublished: false,
+    };
+  }
+
+  async toggleHallOfFameSelection(
+    selectionOpen: boolean,
+    actor?: {id: string; name: string},
+  ): Promise<HallOfFameAdminStatus> {
+    const ext = this.adapter as HallOfFameAdapterMethods;
+    const current = await this.getHallOfFameStatus();
+    const previousSelectionOpen = current.selectionOpen;
+
+    const result: HallOfFameAdminStatus =
+      typeof ext.toggleHallOfFameSelection === 'function'
+        ? await ext.toggleHallOfFameSelection(selectionOpen, actor)
+        : {
+            selectionOpen,
+            finalRankingsPublished: !selectionOpen,
+            updatedAt: new Date().toISOString(),
+            updatedByName: actor?.name ?? null,
+          };
+
+    const resolvedStatus: HallOfFameAdminStatus = {
+      ...result,
+      previousSelectionOpen:
+        typeof result.previousSelectionOpen === 'boolean'
+          ? result.previousSelectionOpen
+          : previousSelectionOpen,
+    };
+
+    if (actor && typeof this.adapter.appendAuditLog === 'function') {
+      const timestamp = resolvedStatus.updatedAt || new Date().toISOString();
+      await this.adapter.appendAuditLog({
+        actorId: actor.id,
+        actorName: actor.name,
+        actorContext: 'Super Admin',
+        action: 'TOGGLED_HALL_OF_FAME_SELECTION',
+        targetType: 'system',
+        targetId: 'hall_of_fame',
+        targetLabel: 'Hall of Fame Club Selection',
+        details: `Changed club selection from ${
+          resolvedStatus.previousSelectionOpen ? 'Open' : 'Closed'
+        } to ${resolvedStatus.selectionOpen ? 'Open' : 'Closed'} at ${timestamp}.`,
+      });
+    }
+
+    return resolvedStatus;
+  }
 
   async getDashboard(): Promise<AdminDashboardStats> {
     return this.adapter.getAdminDashboardStats();

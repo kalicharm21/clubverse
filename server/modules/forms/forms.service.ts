@@ -5,10 +5,40 @@ import type {
   RegistrationForm,
 } from '../../../shared/types/domain.ts';
 import type {DataAdapter} from '../../adapters/DataAdapter.ts';
-import {BusinessRuleError, NotFoundError, ValidationError} from '../../shared/errors/AppError.ts';
+import {
+  BusinessRuleError,
+  ConflictError,
+  NotFoundError,
+  ValidationError,
+} from '../../shared/errors/AppError.ts';
+
+class CompletedEventFormError extends ConflictError {
+  public override readonly code = 'EVENT_ALREADY_COMPLETED';
+  public readonly title: string;
+
+  constructor(
+    message = 'This event has already been completed. Registration forms for completed events cannot be updated or republished.',
+    title = 'Unable to update registration form',
+  ) {
+    super(message);
+    this.name = 'CompletedEventFormError';
+    this.title = title;
+  }
+}
 
 export class FormsService {
   constructor(private readonly adapter: DataAdapter) {}
+
+  private async assertEventFormMutable(eventId: string): Promise<EventItem> {
+    const event = await this.adapter.getEventById(eventId);
+    if (!event) {
+      throw new NotFoundError('Event not found');
+    }
+    if (event.status === 'completed') {
+      throw new CompletedEventFormError();
+    }
+    return event;
+  }
 
   async getEventById(eventId: string): Promise<EventItem | null> {
     return this.adapter.getEventById(eventId);
@@ -62,6 +92,8 @@ export class FormsService {
     actor: {id: string; name: string},
     meta?: {title?: string; description?: string},
   ): Promise<RegistrationForm> {
+    await this.assertEventFormMutable(eventId);
+
     for (const field of fields) {
       if (
         (field.type === 'select' || field.type === 'radio' || field.type === 'checkboxes') &&
@@ -93,6 +125,8 @@ export class FormsService {
     eventId: string,
     actor: {id: string; name: string},
   ): Promise<EventFormVersion> {
+    await this.assertEventFormMutable(eventId);
+
     if (!this.adapter.publishRegistrationForm) {
       throw new ValidationError('Form version publishing is not supported by active adapter');
     }

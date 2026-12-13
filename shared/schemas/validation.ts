@@ -326,12 +326,23 @@ export const createEventSchema = z.object({
 
 export const updateEventSchema = createEventSchema.partial();
 
+const optionalIntRule = (minVal: number, maxVal: number) =>
+  z.preprocess(
+    (val) => (val === '' || val === null || val === undefined ? undefined : val),
+    z.coerce.number().int().min(minVal).max(maxVal).optional(),
+  );
+
+const optionalNumberRule = z.preprocess(
+  (val) => (val === '' || val === null || val === undefined ? undefined : val),
+  z.coerce.number().optional(),
+);
+
 export const formFieldValidationRulesSchema = z
   .object({
-    minLength: z.coerce.number().int().min(0).max(5000).optional(),
-    maxLength: z.coerce.number().int().min(1).max(5000).optional(),
-    min: z.coerce.number().optional(),
-    max: z.coerce.number().optional(),
+    minLength: optionalIntRule(0, 5000),
+    maxLength: optionalIntRule(1, 5000),
+    min: optionalNumberRule,
+    max: optionalNumberRule,
     pattern: z
       .string()
       .max(200)
@@ -353,7 +364,7 @@ export const formFieldSchema = z.object({
   id: z.string().trim().min(1),
   label: z.string().trim().min(2, 'Field label is required').max(100),
   description: z.string().trim().max(240).optional(),
-  type: z.enum(FORM_FIELD_TYPES),
+  type: z.enum([...FORM_FIELD_TYPES, 'file'] as [string, ...string[]]),
   required: z.boolean(),
   placeholder: z.string().max(120).optional(),
   options: z.array(z.string().trim().min(1)).optional(),

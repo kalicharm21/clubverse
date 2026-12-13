@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type {
   FormAnswerValue,
   FormField,
@@ -7,15 +8,162 @@ import type {
 } from '../../../shared/types/domain.ts';
 import type {DataAdapter} from '../../adapters/DataAdapter.ts';
 import {env} from '../../config/env.ts';
-import {BusinessRuleError, NotFoundError} from '../../shared/errors/AppError.ts';
+import {
+  BusinessRuleError,
+  NotFoundError,
+  ValidationError,
+} from '../../shared/errors/AppError.ts';
 import {escapeCsvCell} from '../../shared/utils/crypto.ts';
 import {
   validateFormSubmissionAnswers,
   validateStudentEligibility,
 } from '../../shared/validation/formAnswers.ts';
 
+const ATTACHMENT_BUCKET = 'registration-attachments';
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+};
+
+function hasValidMagicBytes(buf: Buffer, mimeType: string): boolean {
+  if (buf.length < 4) return false;
+  if (mimeType === 'image/jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  if (mimeType === 'application/pdf') {
+    return buf.subarray(0, 4).toString('ascii') === '%PDF';
+  }
+  return false;
+}
+
+export type UploadAttachmentInput = {
+  eventId: string;
+  userId: string;
+  body: unknown;
+  rawBody: unknown;
+};
+
 export class RegistrationsService {
   constructor(private readonly adapter: DataAdapter) {}
+
+  async uploadRegistrationAttachment(input: UploadAttachmentInput): Promise<{
+    bucket: string;
+    storagePath: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    kind: 'receipt' | 'qr';
+    verificationStatus: 'pending_verification';
+  }> {
+    const payload = (input.body || {}) as {
+      fieldId?: string;
+      kind?: 'receipt' | 'qr';
+      fileName?: string;
+      mimeType?: string;
+      base64Data?: string;
+    };
+
+    const kind: 'receipt' | 'qr' = payload.kind === 'qr' ? 'qr' : 'receipt';
+    const mimeType = String(payload.mimeType || '').toLowerCase().trim();
+    const ext = MIME_TO_EXT[mimeType];
+
+    if (!ext || (kind === 'qr' && mimeType === 'application/pdf')) {
+      throw new ValidationError(
+        kind === 'qr'
+          ? 'Unsupported QR image format. Only JPG, PNG, and WebP images are accepted.'
+          : 'Unsupported attachment format. Only JPG, PNG, WebP, or PDF files are accepted.',
+      );
+    }
+
+    if (typeof payload.base64Data !== 'string' || !payload.base64Data.trim()) {
+      throw new ValidationError('Missing file content for attachment upload.');
+    }
+
+    const cleanedBase64 = payload.base64Data.includes(',')
+      ? payload.base64Data.split(',').pop()!
+      : payload.base64Data.trim();
+    const buffer = Buffer.from(cleanedBase64, 'base64');
+
+    if (buffer.byteLength === 0 || buffer.byteLength > MAX_UPLOAD_BYTES) {
+      throw new ValidationError(
+        `File size must be between 1 byte and ${Math.floor(MAX_UPLOAD_BYTES / (1024 * 1024))} MB.`,
+      );
+    }
+
+    if (!hasValidMagicBytes(buffer, mimeType)) {
+      throw new ValidationError(
+        'File content does not match the declared file type.',
+      );
+    }
+
+    const supabaseUrl = (env as {supabaseUrl?: string}).supabaseUrl;
+    const serviceKey = (env as {supabaseServiceRoleKey?: string}).supabaseServiceRoleKey;
+    if (!supabaseUrl || !serviceKey) {
+      throw new BusinessRuleError(
+        'ATTACHMENT_STORAGE_NOT_CONFIGURED',
+        'Supabase Storage is not configured on the server.',
+      );
+    }
+
+    const safeFieldSegment = String(payload.fieldId || kind).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const storagePath = `events/${input.eventId}/registrations/${input.userId}/${safeFieldSegment}/${crypto.randomUUID()}.${ext}`;
+
+    const uploadRes = await fetch(
+      `${supabaseUrl.replace(/\/+$/, '')}/storage/v1/object/${ATTACHMENT_BUCKET}/${storagePath}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${serviceKey}`,
+          apikey: serviceKey,
+          'Content-Type': mimeType,
+          'x-upsert': 'false',
+        },
+        body: buffer,
+      },
+    );
+
+    if (!uploadRes.ok) {
+      console.error(`[Attachment Upload Failed] status=${uploadRes.status}`);
+      throw new BusinessRuleError(
+        'UPLOAD_FAILED',
+        'Your file could not be uploaded. Please try again.',
+      );
+    }
+
+    const safeDisplayName = String(payload.fileName || `attachment.${ext}`)
+      .replace(/[^\w.\- ()]/g, '_')
+      .slice(0, 120);
+
+    return {
+      bucket: ATTACHMENT_BUCKET,
+      storagePath,
+      fileName: safeDisplayName,
+      mimeType,
+      sizeBytes: buffer.byteLength,
+      kind,
+      verificationStatus: 'pending_verification',
+    };
+  }
 
   async registerStudent(
     eventId: string,
@@ -199,7 +347,6 @@ export class RegistrationsService {
         ).items
       : (await this.adapter.listRegistrationsForEvent(eventId)).slice(0, env.maxCsvExportRows);
 
-    // Collect fields preserving labels across historical form versions
     const versionFieldsMap = new Map<number, FormField[]>();
     const currentForm = await this.adapter.getRegistrationForm(eventId);
     const fieldOrder: Array<{id: string; label: string}> = [];

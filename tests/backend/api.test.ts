@@ -156,7 +156,7 @@ describe('CampusVerse Backend API & Business Rules', () => {
     const studentToken = await loginAs('usr-student-1');
 
     // Missing required checkbox -> 400 validation error
-    const invalidReg = await request(app)
+   const invalidReg = await request(app)
       .post('/api/v1/events/evt-design-systems/registrations')
       .set('Authorization', `Bearer ${studentToken}`)
       .send({
@@ -166,7 +166,17 @@ describe('CampusVerse Backend API & Business Rules', () => {
           'fld-code-conduct': false,
         },
       });
-    expect(invalidReg.status).toBe(400);
+expect(invalidReg.status).toBe(422);
+
+    // Extend registration deadline so validReg is not rejected with REGISTRATION_DEADLINE_PASSED
+    const designAdminToken = await loginAs('usr-multi-1');
+    const extendDeadline = await request(app)
+      .patch('/api/v1/events/evt-design-systems')
+      .set('Authorization', `Bearer ${designAdminToken}`)
+      .send({
+        registrationDeadline: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+      });
+    expect(extendDeadline.status).toBe(200);
 
     // Valid registration -> ticket starts as not_released with empty QR token
     const validReg = await request(app)
@@ -185,7 +195,6 @@ describe('CampusVerse Backend API & Business Rules', () => {
     expect(validReg.body.data.qrToken).toBe('');
 
     // Design club president explicitly releases batch tickets
-    const designAdminToken = await loginAs('usr-multi-1');
     const releaseRes = await request(app)
       .post('/api/v1/events/evt-design-systems/tickets/release')
       .set('Authorization', `Bearer ${designAdminToken}`)

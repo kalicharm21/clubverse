@@ -42,6 +42,12 @@ const PUBLIC_VISIBLE_EVENT_STATUSES = [
   'registration_closed',
 ] as const;
 
+export type HallOfFameStatusState = {
+  selectionOpen: boolean;
+  finalRankingsPublished: boolean;
+  updatedAt?: string;
+};
+
 export class ClubsRepository {
   private async findClubRow(
     tx: DbTx,
@@ -66,6 +72,40 @@ export class ClubsRepository {
       sql`SELECT club_id, member_count FROM public.get_public_club_member_counts()`,
     );
     return new Map(rows.map((r) => [r.club_id, Number(r.member_count) || 0]));
+  }
+
+  private async getHallOfFameStatusTx(tx: DbTx): Promise<HallOfFameStatusState> {
+    const rows = await tx.execute<{
+      value: {selectionOpen?: boolean; finalRankingsPublished?: boolean} | null;
+      updated_at: Date | string | null;
+    }>(
+      sql`SELECT value, updated_at FROM public.system_settings WHERE key = 'hall_of_fame' LIMIT 1`,
+    );
+    const row = rows[0];
+    if (!row) {
+      return {selectionOpen: true, finalRankingsPublished: false};
+    }
+    const val = row.value || {};
+    const selectionOpen = val.selectionOpen !== false;
+    const finalRankingsPublished =
+      typeof val.finalRankingsPublished === 'boolean'
+        ? val.finalRankingsPublished
+        : !selectionOpen;
+
+    return {
+      selectionOpen,
+      finalRankingsPublished,
+      updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : undefined,
+    };
+  }
+
+  private async assertHallOfFameSelectionOpenTx(tx: DbTx): Promise<void> {
+    const status = await this.getHallOfFameStatusTx(tx);
+    if (!status.selectionOpen) {
+      throw new ForbiddenError(
+        'Hall of Fame club selection is locked. Students cannot change their club while final rankings are published.',
+      );
+    }
   }
 
   private async fetchAllClubsWithCounts(includeAllStatuses: boolean): Promise<Club[]> {
@@ -675,9 +715,8 @@ export class ClubsRepository {
             .returning();
           savedRow = upserted;
         }
-        const upserted = savedRow;
 
-        return mapMembershipRow(upserted, {
+        return mapMembershipRow(savedRow, {
           clubName: clubRow.name,
           userName: userRow.displayName,
           userEmail: userRow.email,
@@ -813,6 +852,7 @@ export class ClubsRepository {
     if (!isUuid(userId)) throw new NotFoundError('User account not found');
 
     const follow = await withRlsTransaction('follows.followClub', async (tx) => {
+      await this.assertHallOfFameSelectionOpenTx(tx);
       await tx.execute(sql`SELECT id FROM public.users WHERE id = ${userId} FOR UPDATE`);
 
       const targetRows = await tx.execute(
@@ -883,6 +923,7 @@ export class ClubsRepository {
   async unfollowClub(userId: string, clubIdOrSlug: string): Promise<boolean> {
     if (!isUuid(userId)) return false;
     const removed = await withRlsTransaction('follows.unfollowClub', async (tx) => {
+      await this.assertHallOfFameSelectionOpenTx(tx);
       await tx.execute(sql`SELECT id FROM public.users WHERE id = ${userId} FOR UPDATE`);
 
       const targetRows = await tx.execute(
@@ -901,97 +942,231 @@ export class ClubsRepository {
     return removed;
   }
 
+ async getHallOfFameStatus(): Promise<
+    HallOfFameStatusState & {updatedByName?: string | null}
+  > {
+    return withRlsTransaction('hallOfFame.status', async (tx) => {
+      const base = await this.getHallOfFameStatusTx(tx);
+      const rows = await tx.execute<{updated_by_name: string | null}>(
+        sql`SELECT u.display_name AS updated_by_name
+            FROM public.system_settings s
+            LEFT JOIN public.users u ON u.id = s.updated_by
+            WHERE s.key = 'hall_of_fame'
+            LIMIT 1`,
+      );
+      return {
+        ...base,
+        updatedByName: rows[0]?.updated_by_name ?? null,
+      };
+    });
+  }
+
+  async toggleHallOfFameSelection(
+    selectionOpen: boolean,
+    actor?: {id: string; name: string},
+  ): Promise<
+    HallOfFameStatusState & {
+      previousSelectionOpen: boolean;
+      updatedByName?: string | null;
+    }
+  > {
+    const result = await withRlsTransaction('hallOfFame.toggle', async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext('hall_of_fame_selection_lock'))`,
+      );
+
+      const previous = await this.getHallOfFameStatusTx(tx);
+      const finalRankingsPublished = !selectionOpen;
+      const actorUuid = isUuid(actor?.id) ? actor.id : null;
+      const settingsJson = JSON.stringify({selectionOpen, finalRankingsPublished});
+
+      if (actorUuid) {
+        await tx.execute(
+          sql`INSERT INTO public.system_settings (key, value, updated_by, updated_at)
+              VALUES ('hall_of_fame', ${settingsJson}::jsonb, ${actorUuid}::uuid, NOW())
+              ON CONFLICT (key) DO UPDATE
+              SET value = EXCLUDED.value,
+                  updated_by = EXCLUDED.updated_by,
+                  updated_at = NOW()`,
+        );
+      } else {
+        await tx.execute(
+          sql`INSERT INTO public.system_settings (key, value, updated_by, updated_at)
+              VALUES ('hall_of_fame', ${settingsJson}::jsonb, NULL, NOW())
+              ON CONFLICT (key) DO UPDATE
+              SET value = EXCLUDED.value,
+                  updated_by = NULL,
+                  updated_at = NOW()`,
+        );
+      }
+
+      if (finalRankingsPublished) {
+        await tx.execute(
+          sql`WITH ranked_clubs AS (
+                SELECT
+                  c.id AS club_id,
+                  DENSE_RANK() OVER (
+                    ORDER BY COALESCE(fc.follower_count, 0) DESC, c.name ASC, c.created_at ASC
+                  )::int AS rank,
+                  COALESCE(fc.follower_count, 0)::int AS follower_count
+                FROM public.clubs c
+                LEFT JOIN public.get_live_club_follow_counts() fc ON fc.club_id = c.id
+                WHERE c.status = 'active'
+              )
+              INSERT INTO public.hall_of_fame_snapshots (club_id, rank, follower_count, captured_at)
+              SELECT club_id, rank, follower_count, NOW()
+              FROM ranked_clubs`,
+        );
+      }
+
+      const nextStatus = await this.getHallOfFameStatusTx(tx);
+      return {
+        ...nextStatus,
+        previousSelectionOpen: previous.selectionOpen,
+        updatedByName: actor?.name ?? null,
+      };
+    });
+
+    publicReadCache.invalidateClubs();
+    return result;
+  }
+  
+  private buildRankedEntries(
+    activeClubRows: (typeof clubs.$inferSelect)[],
+    followerCountByClubId: Map<string, number>,
+    memberCountMap: Map<string, number>,
+    eventsMap: Map<string, number>,
+  ): HallOfFameEntry[] {
+    const mapped = activeClubRows
+      .map((c) => {
+        const followers = followerCountByClubId.get(c.id) ?? 0;
+        return {
+          club: mapClubRow(
+            {...c, followerCount: followers},
+            {
+              memberCount: memberCountMap.get(c.id) ?? 0,
+              upcomingEventsCount: eventsMap.get(c.id) ?? 0,
+            },
+          ),
+          createdAtMs: c.createdAt.getTime(),
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.club.followerCount - a.club.followerCount ||
+          a.club.name.localeCompare(b.club.name) ||
+          a.createdAtMs - b.createdAtMs,
+      );
+
+    let currentRank = 1;
+    const withOverall = mapped.map((item, idx) => {
+      if (idx > 0 && item.club.followerCount < mapped[idx - 1].club.followerCount) {
+        currentRank = idx + 1;
+      }
+      const tieCount = mapped.filter(
+        (o) => o.club.followerCount === item.club.followerCount,
+      ).length;
+      return {
+        ...item,
+        rank: currentRank,
+        tieCount,
+      };
+    });
+
+    const trackRankMap = new Map<string, {trackRank: number; trackTieCount: number}>();
+    for (const track of ['tech', 'non_tech'] as const) {
+      const trackItems = withOverall.filter((i) => i.club.clubType === track);
+      let trackRank = 1;
+      trackItems.forEach((item, idx) => {
+        if (idx > 0 && item.club.followerCount < trackItems[idx - 1].club.followerCount) {
+          trackRank = idx + 1;
+        }
+        const trackTieCount = trackItems.filter(
+          (o) => o.club.followerCount === item.club.followerCount,
+        ).length;
+        trackRankMap.set(item.club.id, {trackRank, trackTieCount});
+      });
+    }
+
+    return withOverall.map((item) => {
+      const trackMeta = trackRankMap.get(item.club.id) ?? {
+        trackRank: item.rank,
+        trackTieCount: item.tieCount,
+      };
+      return {
+        rank: item.rank,
+        trackRank: trackMeta.trackRank,
+        trackTieCount: trackMeta.trackTieCount,
+        club: item.club,
+        followerCount: item.club.followerCount,
+        eventsHosted: eventsMap.get(item.club.id) ?? 0,
+        tieCount: item.tieCount,
+      };
+    });
+  }
+
   async getHallOfFame(): Promise<HallOfFameEntry[]> {
     const loader = () =>
       withRlsTransaction('hallOfFame.rankings', async (tx) => {
-        const [activeClubRows, followCountMap, memberCountMap, eventCounts] = await Promise.all([
-          tx.select().from(clubs).where(eq(clubs.status, 'active')),
-          this.getLiveFollowCountMap(tx),
-          this.getPublicMemberCountMap(tx),
-          tx
-            .select({
-              clubId: events.clubId,
-              count: sql<number>`count(*)::int`,
-            })
-            .from(events)
-            .where(
-              inArray(events.status, [
-                'published',
-                'registration_open',
-                'registration_closed',
-                'completed',
-              ]),
-            )
-            .groupBy(events.clubId),
-        ]);
+        const [status, activeClubRows, liveFollowCountMap, memberCountMap, eventCounts] =
+          await Promise.all([
+            this.getHallOfFameStatusTx(tx),
+            tx.select().from(clubs).where(eq(clubs.status, 'active')),
+            this.getLiveFollowCountMap(tx),
+            this.getPublicMemberCountMap(tx),
+            tx
+              .select({
+                clubId: events.clubId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(events)
+              .where(
+                inArray(events.status, [
+                  'published',
+                  'registration_open',
+                  'registration_closed',
+                  'completed',
+                ]),
+              )
+              .groupBy(events.clubId),
+          ]);
 
         const eventsMap = new Map(eventCounts.map((e) => [e.clubId, e.count]));
-        const mapped = activeClubRows
-          .map((c) => {
-            const liveFollowers = followCountMap.get(c.id) ?? 0;
-            return {
-              club: mapClubRow(
-                {...c, followerCount: liveFollowers},
-                {
-                  memberCount: memberCountMap.get(c.id) ?? 0,
-                  upcomingEventsCount: eventsMap.get(c.id) ?? 0,
-                },
-              ),
-              createdAtMs: c.createdAt.getTime(),
-            };
-          })
-          .sort(
-            (a, b) =>
-              b.club.followerCount - a.club.followerCount ||
-              a.club.name.localeCompare(b.club.name) ||
-              a.createdAtMs - b.createdAtMs,
+        const isLocked = !status.selectionOpen || status.finalRankingsPublished;
+
+        if (isLocked) {
+          const latestRows = await tx.execute<{
+            club_id: string;
+            follower_count: number;
+            captured_at: Date | string;
+          }>(
+            sql`SELECT club_id, follower_count, captured_at
+                FROM public.hall_of_fame_snapshots
+                WHERE captured_at = (
+                  SELECT MAX(captured_at) FROM public.hall_of_fame_snapshots
+                )
+                ORDER BY rank ASC, follower_count DESC`,
           );
 
-        let currentRank = 1;
-        const withOverall = mapped.map((item, idx) => {
-          if (idx > 0 && item.club.followerCount < mapped[idx - 1].club.followerCount) {
-            currentRank = idx + 1;
+          if (latestRows.length > 0) {
+            const snapshotFollowers = new Map(
+              latestRows.map((r) => [r.club_id, Number(r.follower_count) || 0]),
+            );
+            return this.buildRankedEntries(
+              activeClubRows,
+              snapshotFollowers,
+              memberCountMap,
+              eventsMap,
+            );
           }
-          const tieCount = mapped.filter(
-            (o) => o.club.followerCount === item.club.followerCount,
-          ).length;
-          return {
-            ...item,
-            rank: currentRank,
-            tieCount,
-          };
-        });
-
-        const trackRankMap = new Map<string, {trackRank: number; trackTieCount: number}>();
-        for (const track of ['tech', 'non_tech'] as const) {
-          const trackItems = withOverall.filter((i) => i.club.clubType === track);
-          let trackRank = 1;
-          trackItems.forEach((item, idx) => {
-            if (idx > 0 && item.club.followerCount < trackItems[idx - 1].club.followerCount) {
-              trackRank = idx + 1;
-            }
-            const trackTieCount = trackItems.filter(
-              (o) => o.club.followerCount === item.club.followerCount,
-            ).length;
-            trackRankMap.set(item.club.id, {trackRank, trackTieCount});
-          });
         }
 
-        return withOverall.map((item) => {
-          const trackMeta = trackRankMap.get(item.club.id) ?? {
-            trackRank: item.rank,
-            trackTieCount: item.tieCount,
-          };
-          return {
-            rank: item.rank,
-            trackRank: trackMeta.trackRank,
-            trackTieCount: trackMeta.trackTieCount,
-            club: item.club,
-            followerCount: item.club.followerCount,
-            eventsHosted: eventsMap.get(item.club.id) ?? 0,
-            tieCount: item.tieCount,
-          };
-        });
+        return this.buildRankedEntries(
+          activeClubRows,
+          liveFollowCountMap,
+          memberCountMap,
+          eventsMap,
+        );
       });
 
     const ctx = dbRequestContext.get();

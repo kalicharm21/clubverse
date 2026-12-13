@@ -1,13 +1,17 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
   Calendar,
+  Camera,
   CheckCircle2,
+  FileText,
   MapPin,
   QrCode,
   ShieldCheck,
+  Trash2,
+  Upload,
   Users,
 } from 'lucide-react';
 import {QRCodeSVG} from 'qrcode.react';
@@ -20,6 +24,103 @@ import {LoadingSkeleton, Modal, StatusLabel} from '../../components/ui/Feedback.
 import {useAuth} from '../../context/AuthContext.tsx';
 import {useToast} from '../../context/ToastContext.tsx';
 
+const MAX_RECEIPT_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_QR_BYTES = 5 * 1024 * 1024; // 5 MB
+const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const RECEIPT_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
+
+type UploadedAttachmentMeta = {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  bucket?: string;
+  storagePath?: string;
+  previewUrl?: string;
+  uploadedAt: string;
+  qrDecodedValue?: string;
+  verificationStatus: 'pending_verification';
+};
+
+type UploadItemState = {
+  status: 'idle' | 'uploading' | 'uploaded' | 'error';
+  progress: number;
+  errorMessage?: string;
+  meta?: UploadedAttachmentMeta;
+};
+
+type StructuredApiError = {
+  title?: string;
+  message?: string;
+  code?: string;
+  requestId?: string;
+};
+
+function extractStructuredError(err: unknown, fallbackTitle: string, fallbackMessage: string) {
+  const anyErr = err as {
+    message?: string;
+    code?: string;
+    requestId?: string;
+    details?: StructuredApiError;
+  } | null;
+
+  const details = anyErr?.details;
+  return {
+    title: details?.title || fallbackTitle,
+    message: details?.message || anyErr?.message || fallbackMessage,
+    code: details?.code || anyErr?.code,
+    requestId: details?.requestId || anyErr?.requestId,
+  };
+}
+
+function isQrField(field: {id?: string; type?: string; label?: string}): boolean {
+  const hay = `${field.id ?? ''} ${field.type ?? ''} ${field.label ?? ''}`.toLowerCase();
+  return hay.includes('qr');
+}
+
+function isReceiptField(field: {id?: string; type?: string; label?: string}): boolean {
+  const hay = `${field.id ?? ''} ${field.type ?? ''} ${field.label ?? ''}`.toLowerCase();
+  return hay.includes('receipt') || hay.includes('payment') || hay.includes('proof');
+}
+
+function isFileLikeField(field: {id?: string; type?: string; label?: string}): boolean {
+  const t = String(field.type ?? '').toLowerCase();
+  return (
+    t === 'file' ||
+    t === 'image' ||
+    t === 'upload' ||
+    isQrField(field) ||
+    isReceiptField(field)
+  );
+}
+
+async function tryDecodeQrFromFile(file: File): Promise<string | undefined> {
+  if (!file.type.startsWith('image/')) return undefined;
+  const BarcodeDetectorCtor = (
+    window as unknown as {
+      BarcodeDetector?: new (opts?: {formats?: string[]}) => {
+        detect: (img: ImageBitmapSource) => Promise<Array<{rawValue?: string}>>;
+      };
+    }
+  ).BarcodeDetector;
+
+  if (!BarcodeDetectorCtor) return undefined;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const detector = new BarcodeDetectorCtor({formats: ['qr_code']});
+    const codes = await detector.detect(bitmap);
+    bitmap.close();
+    const firstVal = codes.find((c) => c.rawValue)?.rawValue;
+    return firstVal || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export const EventDetailsPage: React.FC = () => {
   const {eventId = ''} = useParams();
   const {user} = useAuth();
@@ -27,7 +128,12 @@ export const EventDetailsPage: React.FC = () => {
   const queryClient = useQueryClient();
 
   const [answers, setAnswers] = useState<Record<string, FormAnswerValue>>({});
-  const [formError, setFormError] = useState<string | null>(null);
+  const [uploads, setUploads] = useState<Record<string, UploadItemState>>({});
+  const [formError, setFormError] = useState<{
+    title: string;
+    message: string;
+    requestId?: string;
+  } | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
   const {data: event, isLoading: eventLoading} = useQuery({
@@ -57,7 +163,9 @@ export const EventDetailsPage: React.FC = () => {
     if (!form) return;
     const defaults: Record<string, FormAnswerValue> = {};
     for (const field of form.fields) {
-      if (field.type === 'select' && field.options?.length) {
+      if (isFileLikeField(field)) {
+        defaults[field.id] = '';
+      } else if (field.type === 'select' && field.options?.length) {
         defaults[field.id] = field.options[0];
       } else if (field.type === 'checkbox') {
         defaults[field.id] = false;
@@ -69,6 +177,128 @@ export const EventDetailsPage: React.FC = () => {
     }
     setAnswers(defaults);
   }, [form]);
+
+  const anyUploading = useMemo(
+    () => Object.values(uploads).some((u) => u.status === 'uploading'),
+    [uploads],
+  );
+
+  const handleFileSelect = async (
+    field: {id: string; label: string; type?: string},
+    file: File | undefined,
+  ) => {
+    if (!file) return;
+    const qrMode = isQrField(field);
+    const allowedMimes = qrMode ? IMAGE_MIME_TYPES : RECEIPT_MIME_TYPES;
+    const maxBytes = qrMode ? MAX_QR_BYTES : MAX_RECEIPT_BYTES;
+
+    if (!allowedMimes.has(file.type)) {
+      const msg = qrMode
+        ? 'Unsupported QR image format. Please select a JPG, PNG, or WebP image.'
+        : 'Unsupported file format. Please upload a JPG, PNG, WebP image, or PDF receipt.';
+      setUploads((prev) => ({
+        ...prev,
+        [field.id]: {status: 'error', progress: 0, errorMessage: msg, meta: prev[field.id]?.meta},
+      }));
+      toast.error('Invalid file type', msg);
+      return;
+    }
+
+    if (file.size > maxBytes) {
+      const msg = `File exceeds the ${(maxBytes / (1024 * 1024)).toFixed(0)} MB limit.`;
+      setUploads((prev) => ({
+        ...prev,
+        [field.id]: {status: 'error', progress: 0, errorMessage: msg, meta: prev[field.id]?.meta},
+      }));
+      toast.error('File too large', msg);
+      return;
+    }
+
+    const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+    setUploads((prev) => {
+      if (prev[field.id]?.meta?.previewUrl && prev[field.id]?.meta?.previewUrl !== previewUrl) {
+        URL.revokeObjectURL(prev[field.id]!.meta!.previewUrl!);
+      }
+      return {
+        ...prev,
+        [field.id]: {status: 'uploading', progress: 35, meta: prev[field.id]?.meta},
+      };
+    });
+
+    try {
+      const qrDecodedValue = qrMode ? await tryDecodeQrFromFile(file) : undefined;
+
+      const uploaded = await apiClient.uploadRegistrationAttachment({
+        eventId,
+        fieldId: field.id,
+        kind: qrMode ? 'qr' : 'receipt',
+        file,
+      });
+
+      const meta: UploadedAttachmentMeta = {
+        fileName: uploaded.fileName || file.name,
+        mimeType: uploaded.mimeType || file.type,
+        sizeBytes: uploaded.sizeBytes || file.size,
+        bucket: uploaded.bucket,
+        storagePath: uploaded.storagePath,
+        previewUrl,
+        uploadedAt: new Date().toISOString(),
+        qrDecodedValue,
+        verificationStatus: uploaded.verificationStatus || 'pending_verification',
+      };
+
+      setUploads((prev) => ({
+        ...prev,
+        [field.id]: {status: 'uploaded', progress: 100, meta},
+      }));
+
+      setAnswers((prev) => ({
+        ...prev,
+        [field.id]: JSON.stringify({
+          fileName: meta.fileName,
+          mimeType: meta.mimeType,
+          sizeBytes: meta.sizeBytes,
+          bucket: meta.bucket ?? null,
+          storagePath: meta.storagePath ?? null,
+          qrDecodedValue: meta.qrDecodedValue ?? null,
+          verificationStatus: meta.verificationStatus,
+        }),
+      }));
+
+      toast.success(
+        qrMode ? 'QR image attached' : 'Receipt attached',
+        `${meta.fileName} is ready for submission.`,
+      );
+    } catch (err) {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      const parsed = extractStructuredError(
+        err,
+        'Upload failed',
+        'Your file could not be uploaded. Please try again.',
+      );
+      setUploads((prev) => ({
+        ...prev,
+        [field.id]: {
+          status: 'error',
+          progress: 0,
+          errorMessage: parsed.message,
+          meta: prev[field.id]?.meta,
+        },
+      }));
+      toast.error(parsed.title, parsed.message);
+    }
+  };
+
+  const handleRemoveAttachment = (fieldId: string) => {
+    setUploads((prev) => {
+      const existing = prev[fieldId]?.meta?.previewUrl;
+      if (existing) URL.revokeObjectURL(existing);
+      const next = {...prev};
+      delete next[fieldId];
+      return next;
+    });
+    setAnswers((prev) => ({...prev, [fieldId]: ''}));
+  };
 
   const registerMutation = useMutation({
     mutationFn: () => apiClient.submitRegistration(eventId, answers),
@@ -95,9 +325,17 @@ export const EventDetailsPage: React.FC = () => {
       }
     },
     onError: (err) => {
-      const msg = err instanceof Error ? err.message : 'Unable to submit registration';
-      setFormError(msg);
-      toast.error('Registration error', msg);
+      const parsed = extractStructuredError(
+        err,
+        'Unable to submit registration',
+        'Please review your inputs and try again.',
+      );
+      setFormError({
+        title: parsed.title,
+        message: parsed.message,
+        requestId: parsed.requestId,
+      });
+      toast.error(parsed.title, parsed.message);
     },
   });
 
@@ -114,7 +352,12 @@ export const EventDetailsPage: React.FC = () => {
       toast.info('Registration cancelled', 'Your spot has been released.');
     },
     onError: (err) => {
-      toast.error('Cancellation failed', err instanceof Error ? err.message : undefined);
+      const parsed = extractStructuredError(
+        err,
+        'Cancellation failed',
+        'Unable to cancel registration right now.',
+      );
+      toast.error(parsed.title, parsed.message);
     },
   });
 
@@ -155,6 +398,34 @@ export const EventDetailsPage: React.FC = () => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+
+    if (anyUploading) {
+      setFormError({
+        title: 'Uploads still in progress',
+        message: 'Please wait for your attachment upload to finish before submitting.',
+      });
+      return;
+    }
+
+    if (form?.fields) {
+      for (const field of form.fields) {
+        if (!field.required) continue;
+        const val = answers[field.id];
+        const isEmpty =
+          val === undefined ||
+          val === null ||
+          (typeof val === 'string' && val.trim() === '') ||
+          (Array.isArray(val) && val.length === 0);
+        if (isEmpty) {
+          setFormError({
+            title: 'Missing required information',
+            message: `Please complete "${field.label}" before submitting your registration.`,
+          });
+          return;
+        }
+      }
+    }
+
     registerMutation.mutate();
   };
 
@@ -255,90 +526,138 @@ export const EventDetailsPage: React.FC = () => {
         </Card>
 
         <Card className="p-6 sm:p-8 lg:col-span-5">
-          {existingRegistration ? (
-            <div className="text-center">
-              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-                <CheckCircle2 className="h-6 w-6" />
-              </div>
-              <h2 className="mt-3 font-display text-lg font-semibold text-slate-900">
-                {existingRegistration.status === 'waitlisted'
-                  ? 'You are on the Waitlist'
-                  : 'You are registered'}
-              </h2>
-              <p className="mt-1 text-xs text-slate-600">
-                {existingRegistration.status === 'waitlisted'
-                  ? `Waitlist Queue Position #${existingRegistration.waitlistPosition ?? '—'}. You will be automatically promoted if a confirmed seat opens.`
-                  : existingRegistration.ticketStatus === 'released' && existingRegistration.qrToken
-                    ? `Present this single-use opaque QR pass at ${event.venue}. No personal PII is encoded inside the token.`
-                    : existingRegistration.ticketStatus === 'revoked'
+          {existingRegistration ? (() => {
+            const isAttended =
+              existingRegistration.status === 'attended' ||
+              Boolean(existingRegistration.qrUsedAt);
+            const isReleased = existingRegistration.ticketStatus === 'released';
+            const isRevoked = existingRegistration.ticketStatus === 'revoked';
+            const isWaitlisted = existingRegistration.status === 'waitlisted';
+
+            const headingText = isAttended
+              ? 'Already Attended'
+              : isWaitlisted
+                ? 'You are on the Waitlist'
+                : isReleased
+                  ? 'Ticket Released'
+                  : 'You are registered';
+
+            const descriptionText = isAttended
+              ? `You have already attended ${event.title}${
+                  existingRegistration.qrUsedAt
+                    ? ` (checked in ${new Date(existingRegistration.qrUsedAt).toLocaleString()})`
+                    : ''
+                }.`
+              : isWaitlisted
+                ? `Waitlist Queue Position #${existingRegistration.waitlistPosition ?? '—'}. You will be automatically promoted if a confirmed seat opens.`
+                : isReleased && existingRegistration.qrToken
+                  ? `Present this single-use opaque QR pass at ${event.venue}. No personal PII is encoded inside the token.`
+                  : isReleased
+                    ? `Your ticket has been released for ${event.venue}. Present your ticket code or pass at check-in.`
+                    : isRevoked
                       ? 'Your event ticket has been revoked by club organizers.'
-                      : 'Your registration is confirmed. Your QR pass will appear here once club organizers release tickets.'}
-              </p>
+                      : 'Your registration is confirmed. Your QR pass will appear here once club organizers release tickets.';
 
-              {existingRegistration.ticketStatus === 'released' && existingRegistration.qrToken ? (
-                <>
-                  <div className="mt-5 inline-flex rounded-xl border border-slate-200 bg-white p-4">
-                    <QRCodeSVG value={existingRegistration.qrToken} size={160} level="M" />
-                  </div>
-                  {existingRegistration.ticketCode && (
-                    <p className="mt-3 font-mono text-xs font-semibold text-slate-600">
-                      Ticket Code: {existingRegistration.ticketCode}
+            return (
+              <div className="text-center">
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                  <CheckCircle2 className="h-6 w-6" />
+                </div>
+                <h2 className="mt-3 font-display text-lg font-semibold text-slate-900">
+                  {headingText}
+                </h2>
+                <p className="mt-1 text-xs text-slate-600">{descriptionText}</p>
+
+                {isAttended ? (
+                  <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-xs text-emerald-900">
+                    <p className="font-semibold">Already Attended</p>
+                    <p className="mt-1 text-emerald-800">
+                      Checked in
+                      {existingRegistration.qrUsedAt
+                        ? ` on ${new Date(existingRegistration.qrUsedAt).toLocaleString()}`
+                        : ''}
+                      {existingRegistration.ticketCode
+                        ? ` · Ticket ${existingRegistration.ticketCode}`
+                        : ''}
+                      .
                     </p>
-                  )}
-                  <p className="mt-1 font-mono text-sm font-semibold text-slate-900">
-                    {existingRegistration.qrToken}
-                  </p>
-                </>
-              ) : existingRegistration.ticketStatus === 'revoked' ? (
-                <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-800">
-                  Ticket Revoked — contact {event.clubName} organizers if you believe this is an error.
-                </div>
-              ) : (
-                <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-                  <p className="font-semibold">Ticket Pending Release</p>
-                  <p className="mt-1 text-amber-800">
-                    No QR pass has been issued yet. Check back or watch notifications once tickets are released.
-                  </p>
-                </div>
-              )}
-
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
-                <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                  <span>Registration:</span>
-                  <StatusLabel status={existingRegistration.status} />
-                </div>
-                <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                  <span>Ticket:</span>
-                  <StatusLabel status={existingRegistration.ticketStatus || 'not_released'} />
-                </div>
-                {existingRegistration.qrUsedAt || existingRegistration.status === 'attended' ? (
-                  <span className="text-xs font-medium text-emerald-700">
-                    Checked in{' '}
-                    {existingRegistration.qrUsedAt
-                      ? new Date(existingRegistration.qrUsedAt).toLocaleString()
-                      : ''}
-                  </span>
-                ) : existingRegistration.ticketStatus === 'released' &&
-                  existingRegistration.status === 'confirmed' ? (
-                  <span className="text-xs text-slate-500">Awaiting gate scan</span>
-                ) : null}
-              </div>
-
-              {!existingRegistration.qrUsedAt &&
-                (existingRegistration.status === 'confirmed' ||
-                  existingRegistration.status === 'waitlisted') && (
-                  <div className="mt-6 border-t border-slate-100 pt-4">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setConfirmCancel(true)}
-                    >
-                      Cancel Registration
-                    </Button>
                   </div>
-                )}
-            </div>
-          ) : !statusAcceptsRegistration || beforeWindow || pastDeadline ? (
+                ) : isReleased && existingRegistration.qrToken ? (
+                  <>
+                    <div className="mt-5 inline-flex rounded-xl border border-slate-200 bg-white p-4">
+                      <QRCodeSVG value={existingRegistration.qrToken} size={160} level="M" />
+                    </div>
+                    {existingRegistration.ticketCode && (
+                      <p className="mt-3 font-mono text-xs font-semibold text-slate-600">
+                        Ticket Code: {existingRegistration.ticketCode}
+                      </p>
+                    )}
+                    <p className="mt-1 font-mono text-sm font-semibold text-slate-900">
+                      {existingRegistration.qrToken}
+                    </p>
+                  </>
+                ) : isReleased ? (
+                  <div className="mt-5 rounded-xl border border-indigo-200 bg-indigo-50/80 p-4 text-xs text-indigo-900">
+                    <p className="font-semibold">Ticket Released</p>
+                    {existingRegistration.ticketCode && (
+                      <p className="mt-1 font-mono text-xs font-semibold text-indigo-800">
+                        Ticket Code: {existingRegistration.ticketCode}
+                      </p>
+                    )}
+                    <p className="mt-1 text-indigo-800">
+                      Your ticket is released and ready for check-in at {event.venue}.
+                    </p>
+                  </div>
+                ) : isRevoked ? (
+                  <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-800">
+                    Ticket Revoked — contact {event.clubName} organizers if you believe this is an error.
+                  </div>
+                ) : !isWaitlisted ? (
+                  <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+                    <p className="font-semibold">Ticket Pending Release</p>
+                    <p className="mt-1 text-amber-800">
+                      No QR pass has been issued yet. Check back or watch notifications once tickets are released.
+                    </p>
+                  </div>
+                ) : null}
+
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
+                  <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                    <span>Registration:</span>
+                    <StatusLabel status={existingRegistration.status} />
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                    <span>Ticket:</span>
+                    <StatusLabel status={existingRegistration.ticketStatus || 'not_released'} />
+                  </div>
+                  {isAttended ? (
+                    <span className="text-xs font-medium text-emerald-700">
+                      Already Attended
+                      {existingRegistration.qrUsedAt
+                        ? ` · ${new Date(existingRegistration.qrUsedAt).toLocaleString()}`
+                        : ''}
+                    </span>
+                  ) : isReleased && existingRegistration.status === 'confirmed' ? (
+                    <span className="text-xs text-slate-500">Awaiting gate scan</span>
+                  ) : null}
+                </div>
+
+                {!isAttended &&
+                  (existingRegistration.status === 'confirmed' ||
+                    existingRegistration.status === 'waitlisted') && (
+                    <div className="mt-6 border-t border-slate-100 pt-4">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setConfirmCancel(true)}
+                      >
+                        Cancel Registration
+                      </Button>
+                    </div>
+                  )}
+              </div>
+            );
+          })() : !statusAcceptsRegistration || beforeWindow || pastDeadline ? (
             <div className="py-8 text-center">
               <QrCode className="mx-auto h-8 w-8 text-slate-400" />
               <h2 className="mt-3 font-display text-base font-semibold text-slate-900">
@@ -373,8 +692,7 @@ export const EventDetailsPage: React.FC = () => {
                   {form?.title || 'Register for Event'}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Form version v{form?.publishedVersion || form?.version || 1} configured by{' '}
-                  {event.clubName}
+                  Registration Form v{form?.publishedVersion || form?.version || 1} · {event.clubName}
                 </p>
                 {form?.description && (
                   <p className="mt-1.5 text-xs text-slate-600">{form.description}</p>
@@ -392,143 +710,284 @@ export const EventDetailsPage: React.FC = () => {
               )}
 
               {formError && (
-                <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
-                  {formError}
-                </p>
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800"
+                >
+                  <p className="font-semibold text-red-900">{formError.title}</p>
+                  <p className="mt-0.5">{formError.message}</p>
+                  {formError.requestId && (
+                    <p className="mt-1 font-mono text-[10px] text-red-600">
+                      Reference ID: {formError.requestId}
+                    </p>
+                  )}
+                </div>
               )}
 
-              {form?.fields.map((field) => (
-                <div key={field.id} className="space-y-1.5">
-                  {field.type === 'checkbox' ? (
-                    <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(answers[field.id])}
-                        onChange={(e) =>
-                          setAnswers((prev) => ({...prev, [field.id]: e.target.checked}))
-                        }
-                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-violet-700"
-                      />
-                      <span>
+              {form?.fields.map((field) => {
+                if (isFileLikeField(field)) {
+                  const qrMode = isQrField(field);
+                  const up = uploads[field.id];
+                  const meta = up?.meta;
+                  const acceptAttr = qrMode
+                    ? 'image/jpeg,image/png,image/webp'
+                    : 'image/jpeg,image/png,image/webp,application/pdf';
+
+                  return (
+                    <div key={field.id} className="space-y-2">
+                      <label className="block text-xs font-medium text-slate-800">
                         {field.label}
                         {field.required ? ' *' : ''}
-                      </span>
-                    </label>
-                  ) : field.type === 'checkboxes' ? (
-                    <fieldset className="space-y-1.5">
-                      <legend className="block text-xs font-medium text-slate-800">
-                        {field.label}
-                        {field.required ? ' *' : ''}
-                      </legend>
-                      <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
-                        {(field.options || []).map((opt) => {
-                          const selectedList = Array.isArray(answers[field.id])
-                            ? (answers[field.id] as string[])
-                            : [];
-                          return (
+                      </label>
+                      <p className="text-[11px] text-slate-500">
+                        {qrMode
+                          ? 'Upload or capture a QR image (JPG, PNG, WebP · max 5 MB). Attaching an image records it for organizer review and does not auto-verify payment.'
+                          : 'Upload payment receipt (JPG, PNG, WebP, or PDF · max 5 MB).'}
+                      </p>
+
+                      {!meta ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50">
+                            <Upload className="h-3.5 w-3.5 text-violet-700" />
+                            <span>{qrMode ? 'Choose QR Image' : 'Upload Receipt'}</span>
+                            <input
+                              type="file"
+                              accept={acceptAttr}
+                              className="sr-only"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                void handleFileSelect(field, f);
+                              }}
+                            />
+                          </label>
+
+                          {qrMode && (
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50">
+                              <Camera className="h-3.5 w-3.5 text-violet-700" />
+                              <span>Use Camera</span>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                capture="environment"
+                                className="sr-only"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = '';
+                                  void handleFileSelect(field, f);
+                                }}
+                              />
+                            </label>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {meta.previewUrl ? (
+                                <img
+                                  src={meta.previewUrl}
+                                  alt={meta.fileName}
+                                  className="h-12 w-12 rounded-md border border-slate-200 object-cover shrink-0"
+                                />
+                              ) : (
+                                <div className="flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 shrink-0">
+                                  <FileText className="h-4 w-4" />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-semibold text-slate-900">
+                                  {meta.fileName}
+                                </p>
+                                <p className="text-[11px] text-slate-500 font-mono">
+                                  {(meta.sizeBytes / 1024).toFixed(1)} KB ·{' '}
+                                  {up?.status === 'uploading'
+                                    ? `Uploading (${up.progress}%)`
+                                    : 'Attached (pending review)'}
+                                </p>
+                                {meta.qrDecodedValue && (
+                                  <p className="truncate text-[11px] text-emerald-700">
+                                    QR payload detected: {meta.qrDecodedValue}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <label className="cursor-pointer rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100">
+                                Replace
+                                <input
+                                  type="file"
+                                  accept={acceptAttr}
+                                  capture={qrMode ? 'environment' : undefined}
+                                  className="sr-only"
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    e.target.value = '';
+                                    void handleFileSelect(field, f);
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveAttachment(field.id)}
+                                aria-label="Remove attachment"
+                                className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-red-50 hover:text-red-700"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {up?.status === 'error' && up.errorMessage && (
+                        <p className="text-xs text-red-700">{up.errorMessage}</p>
+                      )}
+                      {field.description && (
+                        <p className="text-[11px] text-slate-500">{field.description}</p>
+                      )}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={field.id} className="space-y-1.5">
+                    {field.type === 'checkbox' ? (
+                      <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(answers[field.id])}
+                          onChange={(e) =>
+                            setAnswers((prev) => ({...prev, [field.id]: e.target.checked}))
+                          }
+                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-violet-700"
+                        />
+                        <span>
+                          {field.label}
+                          {field.required ? ' *' : ''}
+                        </span>
+                      </label>
+                    ) : field.type === 'checkboxes' ? (
+                      <fieldset className="space-y-1.5">
+                        <legend className="block text-xs font-medium text-slate-800">
+                          {field.label}
+                          {field.required ? ' *' : ''}
+                        </legend>
+                        <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+                          {(field.options || []).map((opt) => {
+                            const selectedList = Array.isArray(answers[field.id])
+                              ? (answers[field.id] as string[])
+                              : [];
+                            return (
+                              <label
+                                key={opt}
+                                className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={selectedList.includes(opt)}
+                                  onChange={() => toggleMultiCheckbox(field.id, opt)}
+                                  className="h-4 w-4 rounded border-slate-300 text-violet-700"
+                                />
+                                <span>{opt}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </fieldset>
+                    ) : field.type === 'radio' ? (
+                      <fieldset className="space-y-1.5">
+                        <legend className="block text-xs font-medium text-slate-800">
+                          {field.label}
+                          {field.required ? ' *' : ''}
+                        </legend>
+                        <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+                          {(field.options || []).map((opt) => (
                             <label
                               key={opt}
                               className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer"
                             >
                               <input
-                                type="checkbox"
-                                checked={selectedList.includes(opt)}
-                                onChange={() => toggleMultiCheckbox(field.id, opt)}
-                                className="h-4 w-4 rounded border-slate-300 text-violet-700"
+                                type="radio"
+                                name={`field-${field.id}`}
+                                value={opt}
+                                checked={answers[field.id] === opt}
+                                onChange={() =>
+                                  setAnswers((prev) => ({...prev, [field.id]: opt}))
+                                }
+                                className="h-4 w-4 border-slate-300 text-violet-700"
                               />
                               <span>{opt}</span>
                             </label>
-                          );
-                        })}
-                      </div>
-                    </fieldset>
-                  ) : field.type === 'radio' ? (
-                    <fieldset className="space-y-1.5">
-                      <legend className="block text-xs font-medium text-slate-800">
-                        {field.label}
-                        {field.required ? ' *' : ''}
-                      </legend>
-                      <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
-                        {(field.options || []).map((opt) => (
-                          <label
-                            key={opt}
-                            className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer"
-                          >
-                            <input
-                              type="radio"
-                              name={`field-${field.id}`}
-                              value={opt}
-                              checked={answers[field.id] === opt}
-                              onChange={() =>
-                                setAnswers((prev) => ({...prev, [field.id]: opt}))
-                              }
-                              className="h-4 w-4 border-slate-300 text-violet-700"
-                            />
-                            <span>{opt}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </fieldset>
-                  ) : (
-                    <>
-                      <label className="block text-xs font-medium text-slate-800">
-                        {field.label}
-                        {field.required ? ' *' : ''}
-                      </label>
-                      {field.type === 'select' ? (
-                        <select
-                          value={String(answers[field.id] || '')}
-                          onChange={(e) =>
-                            setAnswers((prev) => ({...prev, [field.id]: e.target.value}))
-                          }
-                          className="block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
-                        >
-                          {(field.options || []).map((opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
                           ))}
-                        </select>
-                      ) : field.type === 'textarea' ? (
-                        <textarea
-                          rows={3}
-                          value={String(answers[field.id] || '')}
-                          placeholder={field.placeholder}
-                          onChange={(e) =>
-                            setAnswers((prev) => ({...prev, [field.id]: e.target.value}))
-                          }
-                          className="block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
-                        />
-                      ) : (
-                        <input
-                          type={
-                            field.type === 'number'
-                              ? 'number'
-                              : field.type === 'email'
-                                ? 'email'
-                                : field.type === 'phone'
-                                  ? 'tel'
-                                  : field.type === 'url'
-                                    ? 'url'
-                                    : 'text'
-                          }
-                          value={String(answers[field.id] ?? '')}
-                          placeholder={field.placeholder}
-                          onChange={(e) =>
-                            setAnswers((prev) => ({...prev, [field.id]: e.target.value}))
-                          }
-                          className="block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
-                        />
-                      )}
-                    </>
-                  )}
-                  {field.description && (
-                    <p className="text-[11px] text-slate-500">{field.description}</p>
-                  )}
-                </div>
-              ))}
+                        </div>
+                      </fieldset>
+                    ) : (
+                      <>
+                        <label className="block text-xs font-medium text-slate-800">
+                          {field.label}
+                          {field.required ? ' *' : ''}
+                        </label>
+                        {field.type === 'select' ? (
+                          <select
+                            value={String(answers[field.id] || '')}
+                            onChange={(e) =>
+                              setAnswers((prev) => ({...prev, [field.id]: e.target.value}))
+                            }
+                            className="block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                          >
+                            {(field.options || []).map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : field.type === 'textarea' ? (
+                          <textarea
+                            rows={3}
+                            value={String(answers[field.id] || '')}
+                            placeholder={field.placeholder}
+                            onChange={(e) =>
+                              setAnswers((prev) => ({...prev, [field.id]: e.target.value}))
+                            }
+                            className="block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                          />
+                        ) : (
+                          <input
+                            type={
+                              field.type === 'number'
+                                ? 'number'
+                                : field.type === 'email'
+                                  ? 'email'
+                                  : field.type === 'phone'
+                                    ? 'tel'
+                                    : field.type === 'url'
+                                      ? 'url'
+                                      : 'text'
+                            }
+                            value={String(answers[field.id] ?? '')}
+                            placeholder={field.placeholder}
+                            onChange={(e) =>
+                              setAnswers((prev) => ({...prev, [field.id]: e.target.value}))
+                            }
+                            className="block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                          />
+                        )}
+                      </>
+                    )}
+                    {field.description && (
+                      <p className="text-[11px] text-slate-500">{field.description}</p>
+                    )}
+                  </div>
+                );
+              })}
 
-              <Button type="submit" loading={registerMutation.isPending} className="w-full">
+              <Button
+                type="submit"
+                loading={registerMutation.isPending || anyUploading}
+                className="w-full"
+              >
                 {isFull ? 'Join FIFO Waitlist' : 'Confirm Registration'}
               </Button>
             </form>

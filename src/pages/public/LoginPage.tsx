@@ -36,6 +36,7 @@ const PERSONA_BADGE_TEXT: Record<string, string> = {
 
 export const LoginPage: React.FC = () => {
   const {loginWithPersona, loginWithCredentials, isDemoMode, authConfig, isInitializing} = useAuth();
+  const canUseDemoUi = import.meta.env.DEV && isDemoMode;
   const {toast} = useToast();
   const navigate = useNavigate();
   const [loadingPersonaId, setLoadingPersonaId] = useState<string | null>(null);
@@ -44,7 +45,7 @@ export const LoginPage: React.FC = () => {
   const {data: personas = [], isLoading: personasLoading} = useQuery({
     queryKey: ['demo-personas'],
     queryFn: () => apiClient.listDemoPersonas(),
-    enabled: isDemoMode,
+    enabled: canUseDemoUi,
   });
 
   const allowedDomains = authConfig?.institutionalEmailDomains || [];
@@ -57,7 +58,7 @@ export const LoginPage: React.FC = () => {
     formState: {errors, isSubmitting},
   } = useForm<LoginFormValues>({
     resolver: zodResolver(loginFormSchema),
-    defaultValues: isDemoMode
+    defaultValues: canUseDemoUi
       ? {email: 'aarav.mehta@campusverse.edu', password: 'demo-password'}
       : {email: '', password: ''},
   });
@@ -66,7 +67,7 @@ export const LoginPage: React.FC = () => {
     setFormError(null);
     try {
       const ctx = await loginWithCredentials(values.email, values.password);
-      toast.success(isDemoMode ? 'Signed in to CampusVerse sandbox' : 'Signed in to CampusVerse');
+      toast.success(canUseDemoUi ? 'Signed in to CampusVerse sandbox' : 'Signed in to CampusVerse');
       navigate(CONTEXT_HOME[ctx]);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to sign in');
@@ -74,6 +75,7 @@ export const LoginPage: React.FC = () => {
   };
 
   const handlePersonaLogin = async (personaId: string) => {
+    if (!canUseDemoUi) return;
     setFormError(null);
     setLoadingPersonaId(personaId);
     try {
@@ -105,8 +107,8 @@ export const LoginPage: React.FC = () => {
           <Card className="p-6 sm:p-8 lg:col-span-6">
             <h1 className="font-display text-2xl font-bold text-slate-900">Sign in</h1>
             <p className="mt-1.5 text-sm text-slate-600">
-              {isDemoMode
-                ? 'Use your institutional credentials or select a Phase 1 development persona.'
+              {canUseDemoUi
+                ? 'Use your institutional credentials or select a local development account.'
                 : allowedDomains.length > 0
                   ? `Sign in with your verified ${allowedDomains.map((d) => `@${d}`).join(', ')} institutional account.`
                   : 'Sign in with your verified institutional email and password.'}
@@ -155,15 +157,15 @@ export const LoginPage: React.FC = () => {
             </p>
           </Card>
 
-          {isDemoMode ? (
+          {canUseDemoUi ? (
             <Card className="p-6 sm:p-8 lg:col-span-6">
               <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900">
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
                 <div>
-                  <p className="font-semibold">Phase 1 Development Auth Adapter</p>
+                  <p className="font-semibold">Local Development Sandbox</p>
                   <p className="mt-0.5 text-amber-800 leading-relaxed">
-                    These quick-switch personas run against the isolated in-memory server adapter
-                    and are disabled whenever PostgreSQL &amp; Supabase Auth are active.
+                    Quick-switch accounts run against the isolated local sandbox and are disabled
+                    in production builds.
                   </p>
                 </div>
               </div>

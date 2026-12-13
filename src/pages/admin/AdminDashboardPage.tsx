@@ -1,18 +1,66 @@
-import React from 'react';
-import {useQuery} from '@tanstack/react-query';
-import {ArrowRight, Building2, DollarSign, ShieldCheck, Users} from 'lucide-react';
+import React, {useState} from 'react';
+import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
+import {
+  ArrowRight,
+  Building2,
+  DollarSign,
+  Lock,
+  ShieldCheck,
+  Unlock,
+  Users,
+} from 'lucide-react';
 import {Link} from 'react-router-dom';
 import {apiClient} from '../../adapters/ApiDataAdapter.ts';
+import {Button} from '../../components/ui/Button.tsx';
 import {Card} from '../../components/ui/FormControls.tsx';
-import {LoadingSkeleton} from '../../components/ui/Feedback.tsx';
+import {LoadingSkeleton, Modal} from '../../components/ui/Feedback.tsx';
+import {useToast} from '../../context/ToastContext.tsx';
 
 export const AdminDashboardPage: React.FC = () => {
+  const {toast} = useToast();
+  const queryClient = useQueryClient();
+  const [pendingNextOpenState, setPendingNextOpenState] = useState<boolean | null>(null);
+
   const {data: stats, isLoading} = useQuery({
     queryKey: ['admin-dashboard'],
     queryFn: () => apiClient.getAdminDashboard(),
   });
 
+  const {data: hofStatus, isLoading: hofLoading} = useQuery({
+    queryKey: ['hall-of-fame-status'],
+    queryFn: () => apiClient.getHallOfFameStatus(),
+  });
+
+  const toggleHofMutation = useMutation({
+    mutationFn: (nextSelectionOpen: boolean) =>
+      apiClient.toggleHallOfFameSelection(nextSelectionOpen),
+    onSuccess: async (updatedStatus) => {
+      setPendingNextOpenState(null);
+      await Promise.all([
+        queryClient.invalidateQueries({queryKey: ['hall-of-fame-status']}),
+        queryClient.invalidateQueries({queryKey: ['hall-of-fame']}),
+        queryClient.invalidateQueries({queryKey: ['admin-dashboard']}),
+      ]);
+      toast.success(
+        updatedStatus.selectionOpen
+          ? 'Hall of Fame Club Selection Opened'
+          : 'Hall of Fame Club Selection Closed',
+        updatedStatus.selectionOpen
+          ? 'Students can now follow or unfollow clubs within the existing two-club limit.'
+          : 'Club selection is now closed and current rankings are locked for students.',
+      );
+    },
+    onError: (err) => {
+      setPendingNextOpenState(null);
+      const message =
+        err instanceof Error ? err.message : 'Unable to update Hall of Fame selection status.';
+      toast.error('Update failed', message);
+    },
+  });
+
   if (isLoading || !stats) return <LoadingSkeleton rows={4} />;
+
+  const isSelectionOpen = hofStatus?.selectionOpen ?? true;
 
   return (
     <div className="space-y-8">
@@ -81,6 +129,62 @@ export const AdminDashboardPage: React.FC = () => {
           </p>
         </Card>
       </div>
+
+      {/* Hall of Fame Club Selection Control */}
+      <Card className="p-6">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Hall of Fame Club Selection
+              </h2>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                  isSelectionOpen
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                }`}
+              >
+                {isSelectionOpen ? (
+                  <>
+                    <Unlock className="h-3 w-3" />
+                    Open
+                  </>
+                ) : (
+                  <>
+                    <Lock className="h-3 w-3" />
+                    Closed
+                  </>
+                )}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 max-w-2xl">
+              Closing club selection prevents students from following new clubs, unfollowing clubs,
+              or changing existing selections while preserving existing followers and Hall of Fame
+              rankings. Rankings remain visible to students.
+            </p>
+            <p className="font-mono text-[11px] text-slate-500">
+              Last updated:{' '}
+              {hofLoading
+                ? 'Loading status...'
+                : hofStatus?.updatedAt
+                  ? new Date(hofStatus.updatedAt).toLocaleString()
+                  : 'Default institutional setting'}
+            </p>
+          </div>
+
+          <div className="shrink-0">
+            <Button
+              type="button"
+              variant={isSelectionOpen ? 'outline' : 'primary'}
+              loading={hofLoading || toggleHofMutation.isPending}
+              onClick={() => setPendingNextOpenState(!isSelectionOpen)}
+            >
+              {isSelectionOpen ? 'Close Club Selection' : 'Reopen Club Selection'}
+            </Button>
+          </div>
+        </div>
+      </Card>
 
       <div className="grid gap-4 sm:grid-cols-3">
         <Card className="p-5">
@@ -177,6 +281,48 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
         </Card>
       </div>
+
+      <Modal
+        open={pendingNextOpenState !== null}
+        onClose={() => {
+          if (!toggleHofMutation.isPending) setPendingNextOpenState(null);
+        }}
+        title={
+          pendingNextOpenState === false
+            ? 'Close Hall of Fame Club Selection?'
+            : 'Reopen Hall of Fame Club Selection?'
+        }
+        subtitle="Hall of Fame Club Selection"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">
+            {pendingNextOpenState === false
+              ? 'Students will no longer be able to follow, unfollow, or change their selected clubs while selection is closed. Existing selections and rankings remain intact.'
+              : 'Students will be able to follow or unfollow clubs again, subject to the existing two-club limit.'}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={toggleHofMutation.isPending}
+              onClick={() => setPendingNextOpenState(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              loading={toggleHofMutation.isPending}
+              onClick={() => {
+                if (pendingNextOpenState !== null) {
+                  toggleHofMutation.mutate(pendingNextOpenState);
+                }
+              }}
+            >
+              {pendingNextOpenState === false ? 'Confirm & Close' : 'Confirm & Reopen'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

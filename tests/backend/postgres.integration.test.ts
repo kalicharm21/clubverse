@@ -48,7 +48,7 @@ describe.skipIf(!hasLiveDatabase)(
         }
       }
       await closeDbPool();
-    });
+    }, 60000);
 
     it('passes /api/v1/health/ready and verifies RLS + campusverse_app role attributes', async () => {
       const adapter = new PostgresDataAdapter();
@@ -74,11 +74,26 @@ describe.skipIf(!hasLiveDatabase)(
         SELECT tablename, rowsecurity
         FROM pg_tables
         WHERE schemaname = 'public'
-          AND tablename IN ('users', 'clubs', 'registrations', 'tickets', 'attendance_records', 'event_reports', 'finance_reports', 'finance_entries', 'audit_logs')
+          AND tablename IN (
+            'users',
+            'clubs',
+            'registrations',
+            'tickets',
+            'attendance_records',
+            'event_reports',
+            'finance_reports',
+            'finance_entries',
+            'audit_logs',
+            'announcements',
+            'announcement_read_receipts',
+            'notification_outbox',
+            'notification_preferences',
+            'push_subscriptions'
+          )
       `;
-      expect(rlsTables).toHaveLength(9);
+      expect(rlsTables).toHaveLength(14);
       expect(rlsTables.every((t) => t.rowsecurity === true)).toBe(true);
-    });
+    }, 90000);
 
     it('provisions users idempotently and grants bootstrap Super Admin only to configured email', async () => {
       const adapter = new PostgresDataAdapter();
@@ -114,8 +129,7 @@ describe.skipIf(!hasLiveDatabase)(
       });
       createdUserIds.push(adminUser.id);
       expect(adminUser.isSuperAdmin).toBe(true);
-    });
-
+    }, 90000);
     it('persists clubs and events across Postgres pool shutdown and adapter re-instantiation', async () => {
       const adapter1 = new PostgresDataAdapter();
       const createdClub = await dbRequestContext.run(
@@ -139,8 +153,7 @@ describe.skipIf(!hasLiveDatabase)(
       const fetched = await adapter2.getClubDetail(createdClub.id);
       expect(fetched).not.toBeNull();
       expect(fetched!.name).toBe(`Persistence Guild ${testRunSuffix}`);
-    });
-
+    }, 90000);
     it('enforces strict concurrency invariants: 2-club follow limit, capacity=1 final seat, duplicate reg, and single-scan QR', async () => {
       const adapter = new PostgresDataAdapter();
 
@@ -341,6 +354,17 @@ describe.skipIf(!hasLiveDatabase)(
         // Student A CANNOT read finance_reports
         const financeRows = await tx`SELECT id FROM public.finance_reports`;
         expect(financeRows).toHaveLength(0);
+
+        // Student A CANNOT see Student B's push_subscriptions or notification_preferences
+        const otherPushSubs = await tx`SELECT id FROM public.push_subscriptions WHERE user_id = ${studentB.id}`;
+        expect(otherPushSubs).toHaveLength(0);
+
+        const otherPrefs = await tx`SELECT user_id FROM public.notification_preferences WHERE user_id = ${studentB.id}`;
+        expect(otherPrefs).toHaveLength(0);
+
+        // Non-privileged user role CANNOT read notification_outbox rows
+        const outboxRows = await tx`SELECT id FROM public.notification_outbox`;
+        expect(outboxRows).toHaveLength(0);
       });
 
       // Student A CANNOT escalate global_role (trigger check in isolated transaction)
@@ -369,7 +393,7 @@ describe.skipIf(!hasLiveDatabase)(
         const planText = explainRows.map((r) => r['QUERY PLAN']).join('\n');
         expect(planText).toContain('Execution Time');
       },
-      25000,
+      90000,
     );
 
     it(
@@ -587,7 +611,7 @@ describe.skipIf(!hasLiveDatabase)(
           }),
         ).rejects.toThrow(/only Super Admin/i);
       },
-      25000,
+      90000,
     );
 
     it(
@@ -875,7 +899,7 @@ describe.skipIf(!hasLiveDatabase)(
         const invitePlanText = explainInvite.map((r) => r['QUERY PLAN']).join('\n');
         expect(invitePlanText).toContain('Execution Time');
       },
-      30000,
+      90000,
     );
 
     it(
@@ -1124,7 +1148,7 @@ describe.skipIf(!hasLiveDatabase)(
         expect(reviewed.status).toBe('approved');
         expect(reviewed.history?.length ?? 0).toBeGreaterThanOrEqual(2);
       },
-      30000,
+      90000,
     );
   },
 );

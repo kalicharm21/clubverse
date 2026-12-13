@@ -89,7 +89,7 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
     sessionRef.current = session;
   }, [session]);
 
-  const isDemoMode = authConfig ? authConfig.demoModeEnabled : false;
+  const isDemoMode = Boolean(import.meta.env.DEV && authConfig?.demoModeEnabled);
 
   const supabase = useMemo(
     () => getSupabaseClient(authConfig?.supabaseUrl, authConfig?.supabasePublishableKey),
@@ -140,10 +140,12 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
         };
       }
       if (!active) return;
-      setAuthConfig(cfg);
+      const effectiveDemo = Boolean(import.meta.env.DEV && cfg.demoModeEnabled);
+      const normalizedCfg: PublicAuthConfig = {...cfg, demoModeEnabled: effectiveDemo};
+      setAuthConfig(normalizedCfg);
 
-      const client = getSupabaseClient(cfg.supabaseUrl, cfg.supabasePublishableKey);
-      if (cfg.demoModeEnabled || !client) {
+      const client = getSupabaseClient(normalizedCfg.supabaseUrl, normalizedCfg.supabasePublishableKey);
+      if (effectiveDemo || !client) {
         setIsInitializing(false);
         return;
       }
@@ -196,23 +198,35 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
 
   const loginWithPersona = useCallback(
     async (personaId: string) => {
+      if (!isDemoMode) {
+        throw new Error('Demo persona login is only available in local development mode');
+      }
       const result = await apiClient.loginDemo({personaId});
       return applyNewSession(result.token, result.session);
     },
-    [applyNewSession],
+    [isDemoMode, applyNewSession],
   );
 
   const loginWithCredentials = useCallback(
     async (email: string, password: string) => {
+      const normalizedEmail = email.trim().toLowerCase();
       if (isDemoMode) {
-        const result = await apiClient.loginDemo({email, password});
+        const result = await apiClient.loginDemo({email: normalizedEmail, password});
         return applyNewSession(result.token, result.session);
       }
       if (!supabase) {
         throw new Error('Supabase Auth is not configured for this environment');
       }
+      if (authConfig?.institutionalEmailDomains && authConfig.institutionalEmailDomains.length > 0) {
+        const domain = normalizedEmail.split('@')[1] || '';
+        if (!authConfig.institutionalEmailDomains.includes(domain)) {
+          throw new Error(
+            `Please sign in using an institutional email (${authConfig.institutionalEmailDomains.map((d) => `@${d}`).join(', ')})`,
+          );
+        }
+      }
       const {data, error} = await supabase.auth.signInWithPassword({
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail,
         password,
       });
       if (error) throw new Error(error.message);
@@ -221,7 +235,7 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
       }
       return hydrateFromSupabaseToken(data.session.access_token);
     },
-    [isDemoMode, supabase, applyNewSession, hydrateFromSupabaseToken],
+    [isDemoMode, supabase, authConfig, applyNewSession, hydrateFromSupabaseToken],
   );
 
   const registerAccount = useCallback(
@@ -309,7 +323,6 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
     [isDemoMode, supabase],
   );
 
- // 2. Replace refreshSession and switchContext in AuthProvider:
   const refreshSession = useCallback(async (): Promise<AuthSessionResponse> => {
     const next = await apiClient.getMe();
     sessionRef.current = next;
@@ -332,6 +345,7 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
       await supabase.auth.signOut().catch(() => {});
     }
     apiClient.setAuthToken(null);
+    sessionRef.current = null;
     setSession(null);
     setActiveContext('student');
     setActiveClubId(null);

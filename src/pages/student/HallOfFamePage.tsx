@@ -1,6 +1,6 @@
 import React, {useMemo, useState} from 'react';
 import {useQuery} from '@tanstack/react-query';
-import {Award, Calendar, Cpu, Globe, Instagram, Linkedin, Palette, Trophy, Users} from 'lucide-react';
+import {Award, Calendar, Cpu, Globe, Instagram, Linkedin, Lock, Palette, Trophy, Users} from 'lucide-react';
 import {Link} from 'react-router-dom';
 import {CLUB_TYPE_LABELS} from '../../../shared/constants/permissions.ts';
 import type {ClubType, HallOfFameEntry} from '../../../shared/types/domain.ts';
@@ -17,6 +17,7 @@ interface PodiumSectionProps {
   accentClass: string;
   entries: HallOfFameEntry[];
   useTrackRank?: boolean;
+  isFinal?: boolean;
 }
 
 const PodiumSection: React.FC<PodiumSectionProps> = ({
@@ -26,6 +27,7 @@ const PodiumSection: React.FC<PodiumSectionProps> = ({
   accentClass,
   entries,
   useTrackRank = false,
+  isFinal = false,
 }) => {
   const podiumEntries = entries.filter((entry) => {
     const rank = useTrackRank ? entry.trackRank : entry.rank;
@@ -45,7 +47,8 @@ const PodiumSection: React.FC<PodiumSectionProps> = ({
           </div>
         </div>
         <span className="text-xs font-medium text-slate-500">
-          {entries.length} active {entries.length === 1 ? 'club' : 'clubs'} ranked
+          {entries.length} active {entries.length === 1 ? 'club' : 'clubs'}{' '}
+          {isFinal ? 'finalized' : 'ranked'}
         </span>
       </div>
 
@@ -87,7 +90,7 @@ const PodiumSection: React.FC<PodiumSectionProps> = ({
                       }`}
                     >
                       <Award className="h-3.5 w-3.5" />
-                      Rank #{displayRank}
+                      {isFinal ? `Final Rank #${displayRank}` : `Rank #${displayRank}`}
                       {displayTieCount > 1 ? ' (Tied)' : ` · ${medalBadge}`}
                     </span>
 
@@ -179,8 +182,17 @@ const PodiumSection: React.FC<PodiumSectionProps> = ({
     </section>
   );
 };
+
 export const HallOfFamePage: React.FC = () => {
   const [tableFilter, setTableFilter] = useState<LeaderboardFilter>('all');
+
+  const {data: hofStatus} = useQuery({
+    queryKey: ['hall-of-fame-status'],
+    queryFn: () => apiClient.getHallOfFameStatus(),
+  });
+
+  const selectionOpen = hofStatus?.selectionOpen ?? true;
+  const isFinal = !selectionOpen || Boolean(hofStatus?.finalRankingsPublished);
 
   const {data: entries = [], isLoading} = useQuery({
     queryKey: ['hall-of-fame'],
@@ -206,38 +218,73 @@ export const HallOfFamePage: React.FC = () => {
   return (
     <div className="space-y-8">
       <div>
-        <div className="inline-flex items-center gap-2 rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
-          <Trophy className="h-3.5 w-3.5" />
-          Live Student Follower Leaderboard
+        <div
+          className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium ${
+            isFinal
+              ? 'bg-violet-100 text-violet-900 border border-violet-200'
+              : 'bg-amber-50 text-amber-800'
+          }`}
+        >
+          {isFinal ? (
+            <>
+              <Lock className="h-3.5 w-3.5" />
+              Final Hall of Fame Rankings Published · Club Selection Locked
+            </>
+          ) : (
+            <>
+              <Trophy className="h-3.5 w-3.5" />
+              Live Student Follower Leaderboard
+            </>
+          )}
         </div>
+
         <h1 className="mt-2 font-display text-2xl font-bold text-slate-900">
-          CampusVerse Hall of Fame
+          {isFinal ? 'CampusVerse Hall of Fame — Final Rankings' : 'CampusVerse Hall of Fame'}
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Top 1st, 2nd, and 3rd ranked clubs across Overall Campus Leaders, Tech Clubs, and
-          Non-Tech Clubs. Ties share identical ranks automatically.
+          {isFinal
+            ? 'Club selection has been closed by Institution Administration. Final 1st, 2nd, and 3rd place rankings across Overall, Tech, and Non-Tech categories are locked below.'
+            : 'Top 1st, 2nd, and 3rd ranked clubs across Overall Campus Leaders, Tech Clubs, and Non-Tech Clubs. Ties share identical ranks automatically.'}
         </p>
+
+        {isFinal && (
+          <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900">
+            <Lock className="h-4 w-4 shrink-0 text-amber-700" />
+            <span>
+              Club selection is currently closed by the institution. Existing club selections and
+              rankings remain intact.
+              {hofStatus?.updatedAt
+                ? ` Finalized ${new Date(hofStatus.updatedAt).toLocaleString()}.`
+                : ''}
+            </span>
+          </div>
+        )}
       </div>
 
       {isLoading ? (
         <LoadingSkeleton rows={4} />
       ) : entries.length === 0 ? (
         <EmptyState
-            title="No active clubs ranked yet"
-            description="Active clubs will appear here once students begin following campus organizations." icon={undefined}        />
+          title="No active clubs ranked yet"
+          description="Active clubs will appear here once students begin following campus organizations."
+          icon={undefined}
+        />
       ) : (
         <>
-          {/* Category 1: Overall Top 3 */}
           <PodiumSection
             title="1. Overall Campus Top 3"
-            subtitle="Highest follower counts across every active club on campus"
+            subtitle={
+              isFinal
+                ? 'Final top-ranked clubs across every active club on campus'
+                : 'Highest follower counts across every active club on campus'
+            }
             icon={<Trophy className="h-4 w-4 text-amber-700" />}
             accentClass="bg-amber-100"
             entries={entries}
             useTrackRank={false}
+            isFinal={isFinal}
           />
 
-          {/* Category 2: Tech Clubs Top 3 */}
           <PodiumSection
             title="2. Tech Clubs Top 3"
             subtitle="Leading engineering, AI/ML, cybersecurity, and hardware communities"
@@ -245,9 +292,9 @@ export const HallOfFamePage: React.FC = () => {
             accentClass="bg-indigo-100"
             entries={techEntries}
             useTrackRank={true}
+            isFinal={isFinal}
           />
 
-          {/* Category 3: Non-Tech Clubs Top 3 */}
           <PodiumSection
             title="3. Non-Tech Clubs Top 3"
             subtitle="Leading design, cultural, literary, entrepreneurship, social, and sports clubs"
@@ -255,13 +302,13 @@ export const HallOfFamePage: React.FC = () => {
             accentClass="bg-emerald-100"
             entries={nonTechEntries}
             useTrackRank={true}
+            isFinal={isFinal}
           />
 
-          {/* Complete Standings Table */}
           <Card className="overflow-hidden">
             <div className="flex flex-col justify-between gap-3 border-b border-slate-200 bg-slate-50 px-6 py-3.5 sm:flex-row sm:items-center">
               <h2 className="font-display text-sm font-semibold text-slate-900">
-                Complete Standings
+                {isFinal ? 'Final Standings' : 'Complete Standings'}
               </h2>
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
                 {(
@@ -292,7 +339,13 @@ export const HallOfFamePage: React.FC = () => {
                 <thead className="border-b border-slate-200 text-xs font-medium text-slate-500">
                   <tr>
                     <th className="px-6 py-3">
-                      {tableFilter === 'all' ? 'Overall Rank' : 'Track Rank'}
+                      {isFinal
+                        ? tableFilter === 'all'
+                          ? 'Final Overall Rank'
+                          : 'Final Track Rank'
+                        : tableFilter === 'all'
+                          ? 'Overall Rank'
+                          : 'Track Rank'}
                     </th>
                     <th className="px-6 py-3">Club</th>
                     <th className="px-6 py-3">Track</th>
